@@ -316,6 +316,10 @@ class ApiProvider(Provider):
                 detail = detail if isinstance(detail, str) else detail["message"]
             except (ValueError, KeyError, TypeError, OSError):
                 detail = err.reason
+            if err.code == 429:
+                raise ProviderError("This model is busy, or you've reached a limit. Try again "
+                                    "in a minute, or pick another model in Settings. "
+                                    f"({detail})") from err
             raise ProviderError(f"{self.ai} error {err.code}: {detail}") from err
         except OSError as err:
             reason = getattr(err, "reason", err)

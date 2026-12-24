@@ -49,6 +49,8 @@ class FakeApi(BaseHTTPRequestHandler):
             events = events[:1]
         if body["model"] == "strict" and "reasoning_effort" in body:
             return self.answer(400, json.dumps({"error": "unknown option"}))
+        if body["model"] == "busy":
+            return self.answer(429, json.dumps({"error": {"message": "slow down"}}))
         if body["model"] == "missing":
             return self.answer(404, json.dumps({"error": {"message": "no such model"}}))
         self.answer(200, "".join(f"data: {json.dumps(e)}\n\n" for e in events))
@@ -143,7 +145,7 @@ class ApiTest(Base):
     def test_errors_are_readable_and_forgotten(self):
         for kind in (providers.OpenAI, providers.DeepSeek):
             ai = kind(self.config, Keys({kind.id: "good"}))
-            for model, message in (("missing", "no such model"), ("broken", "before finishing")):
+            for model, message in (("missing", "no such model"), ("busy", "Try again.*slow down"), ("broken", "before finishing")):
                 self.config["models"][kind.id] = model
                 with self.assertRaisesRegex(providers.ProviderError, message):
                     ai.ask("hi", lambda _: None)
