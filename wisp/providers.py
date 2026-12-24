@@ -468,6 +468,9 @@ class Local(ChatCompletions):
             with self.opener.open(request, timeout=10 if key else 5) as response:
                 ids = [m["id"] for m in json.load(response)["data"] or []]
         except (OSError, ValueError, KeyError, TypeError) as err:
+            if getattr(err, "code", None) in (401, 403):
+                raise ProviderError("The service didn't accept that API key." if key else
+                                    "This server needs an API key.") from err
             raise ProviderError(f"Couldn't reach {self.address}. Is it running? "
                                 f"({getattr(err, 'reason', err)})") from err
         return sorted(filter(self.is_chat_model, ids))
@@ -528,8 +531,9 @@ class Service(Local):
         elif self.address != self.config[self.setting]:
             self.keys.clear(self.id)  # never send one service's key to another
         models = self.list_models(self.keys.get(self.id))
-        saved = "Key saved." if self.keys.get(self.id) else "No key saved."
-        return f"Connected. {saved} Pick a model below.", models
+        if not self.keys.get(self.id):
+            return "Found it, but there's no key yet. Paste one above and press Save.", models
+        return "Connected. Key saved. Pick a model below.", models
 
     def ask(self, prompt, on_text):
         self.chosen = self.model
