@@ -299,7 +299,8 @@ class Settings(Gtk.Box):
             self.show_service(control.service_chosen())
         self.sign_in.set_visible(False)
         self.link.set_label(LINKS[provider.kind])
-        self.finding.set_visible(provider.kind == "key")
+        self.finding.set_visible(provider.kind == "key"
+                                 or bool(provider.kind == "service" and provider.link))
         self.locate.set_visible(provider.kind == "command")
         self.recheck.set_visible(provider.kind == "command")
         self.show_models([])
