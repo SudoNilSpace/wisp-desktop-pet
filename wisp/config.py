@@ -31,6 +31,8 @@ DEFAULTS = {
     "service_address": "",  # for "Other service"
     "check_updates": True,
     "auto_update": False,  # install updates by itself while you're away
+    "theme": "ember",  # a palette, "pet" to match the pet, or "custom"
+    "colors": {},  # the custom palette
     "pet": "wisp",
     "pets": {},  # your own pets, and changes to the built-in ones
     "drag_lag": 0.03,  # seconds the pet trails the cursor; 0 sticks to it
@@ -74,7 +76,7 @@ class Config(dict):
         except (OSError, ValueError) as err:
             self.problem = f"I couldn't read config.json, so I'm using the defaults. {err}"
             return
-        for field in ("models", "commands", "pets"):
+        for field in ("models", "commands", "pets", "colors"):
             value = saved.pop(field, None)
             if isinstance(value, dict):
                 self[field].update(value)

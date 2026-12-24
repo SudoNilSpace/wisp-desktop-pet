@@ -15,6 +15,7 @@ from gi.repository import (Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk,  # noq
                            Pango)
 from gi.repository import Gtk4LayerShell as Layer  # noqa: E402
 
+from . import theme  # noqa: E402
 from .config import BUILT_IN, load_position, save_position  # noqa: E402
 from .controller import Controller, Follower  # noqa: E402
 from .creature import PET_H, PET_W, Creature  # noqa: E402
@@ -30,36 +31,37 @@ ACTIONS = ("--toggle", "--talk", "--ask", "--summon", "--quit")
 
 CSS = """
 window.wisp { background: transparent; }
-.panel { background: #121212; border: 1px solid #2e2e2e; border-radius: 4px; }
-.panel label { color: #ececec; }
-.panel .title { color: #ff8a3d; font-weight: 700; }
-.panel .status { color: #9a9a9a; font-size: 11px; }
+.panel { background: $background; border: 1px solid $border; border-radius: 4px; }
+.panel label { color: $text; }
+.panel .title { color: $title; font-weight: 700; }
+.panel .status { color: $muted; font-size: 11px; }
 .panel .bubble { padding: 8px 12px; border-radius: 2px; }
-.panel .user { background: #f07f35; color: #161616; }
-.panel .user selection { background: #161616; color: #ff8a3d; }
-.panel .pet { background: #212121; }
-.panel .error { background: #4a1a1a; }
-.panel entry { background: #1c1c1c; color: #ececec; border-radius: 2px;
-  border: 1px solid #2e2e2e; outline: none; box-shadow: none;
-  caret-color: #ff8a3d; }
-.panel textview, .panel textview text { background: #1c1c1c; color: #ececec;
-  caret-color: #ff8a3d; }
-.panel .editor { border: 1px solid #2e2e2e; border-radius: 2px; }
-.panel .editor:focus-within { border-color: #f07f35; }
-.panel entry:focus-within { border-color: #f07f35; }
-.panel button { background: #212121; background-image: none; color: #ececec;
+.panel .user { background: $accent; color: $on_accent; }
+.panel .user selection { background: $on_accent; color: $title; }
+.panel .pet { background: $surface; }
+.panel .error { background: #4a1a1a; color: #ffecec; }
+.panel entry { background: $input; color: $text; border-radius: 2px;
+  border: 1px solid $border; outline: none; box-shadow: none;
+  caret-color: $title; }
+.panel textview, .panel textview text { background: $input; color: $text;
+  caret-color: $title; }
+.panel .editor { border: 1px solid $border; border-radius: 2px; }
+.panel .editor:focus-within { border-color: $accent; }
+.panel entry:focus-within { border-color: $accent; }
+.panel button { background: $surface; background-image: none; color: $text;
   border: none; box-shadow: none; border-radius: 2px; padding: 4px 10px; }
-.panel button:hover { background: #333333; }
-.panel button:focus-visible { outline: 2px solid #f07f35; }
-.panel button.send { background: #f07f35; }
-.panel button.send label { color: #161616; }
-.panel button.send:hover { background: #ff9a57; }
+.panel button:hover { background: $hover; }
+.panel button:focus-visible { outline: 2px solid $accent; }
+.panel button.send { background: $accent; }
+.panel button.send label { color: $on_accent; }
+.panel button.send:hover { background: $accent_hover; }
 .panel button.recording { background: #b3261e; }
-.panel check { background: #1c1c1c; border: 1px solid #555555; border-radius: 2px; }
-.panel check:checked { background: #f07f35; color: #161616; }
-.panel popover contents { background: #1c1c1c; border: 1px solid #2e2e2e;
+.panel button.recording label { color: #ffffff; }
+.panel check { background: $input; border: 1px solid $outline; border-radius: 2px; }
+.panel check:checked { background: $accent; color: $on_accent; }
+.panel popover contents { background: $input; border: 1px solid $border;
   border-radius: 2px; }
-.panel popover row:selected, .panel popover row:hover { background: #333333; }
+.panel popover row:selected, .panel popover row:hover { background: $hover; }
 """
 
 
@@ -259,6 +261,24 @@ class Settings(Gtk.Box):
         self.note.add_css_class("status")
         self.append(self.note)
 
+        self.heading("Colors")
+        self.themes = [key for key, _ in self.control.theme_choices()]
+        self.theme = Gtk.DropDown.new_from_strings(
+            [name for _, name in self.control.theme_choices()])
+        self.theme.connect("notify::selected", self.on_theme)
+        self.append(self.theme)
+        self.colors = {}
+        for part, name in theme.PARTS.items():
+            line = Gtk.Box(spacing=6)
+            line.append(Gtk.Label(label=name, xalign=0, hexpand=True))
+            picker = Gtk.ColorDialogButton(
+                dialog=Gtk.ColorDialog(title=name, with_alpha=False))
+            picker.connect("notify::rgba", self.on_color, part)
+            line.append(picker)
+            self.append(line)
+            self.colors[part] = picker
+        self.show_theme()
+
         self.heading("Updates")
         self.version = Gtk.Label(xalign=0, wrap=True, max_width_chars=36)
         self.version.add_css_class("status")
@@ -427,6 +447,24 @@ class Settings(Gtk.Box):
         self.control.connect_server(self.address.get_text(), self.key.get_text().strip(),
                                     self.on_account(self.control.provider))
 
+    def show_theme(self):
+        loading, self.loading = self.loading, True
+        self.theme.set_selected(self.themes.index(self.control.config["theme"])
+                                if self.control.config["theme"] in self.themes else 0)
+        for part, color in self.control.palette().items():
+            self.colors[part].set_rgba(rgba(color))
+        self.loading = loading
+
+    def on_theme(self, *_):
+        if not self.loading:
+            self.control.choose_theme(self.themes[self.theme.get_selected()])
+
+    def on_color(self, picker, _property, part):
+        if not self.loading:
+            color = picker.get_rgba()
+            self.control.set_color(part, "#" + "".join(
+                f"{round(c * 255):02x}" for c in (color.red, color.green, color.blue)))
+
     def show_update(self):
         control = self.control
         self.version.set_label(control.update_note)
@@ -522,11 +560,11 @@ class Pet(Gtk.Application):
         self.following = False
         self.frame = 0
 
-        css = Gtk.CssProvider()
-        css.load_from_string(CSS)
+        self.css = Gtk.CssProvider()
+        self.css.load_from_string(theme.fill(CSS, self.control.palette()))
         display = Gdk.Display.get_default()
         Gtk.StyleContext.add_provider_for_display(
-            display, css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+            display, self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
         self.monitor = display.get_monitors().get_item(0)
         geo = self.monitor.get_geometry()
 
@@ -611,6 +649,10 @@ class Pet(Gtk.Application):
         self.pages.add_named(
             Gtk.ScrolledWindow(child=self.settings,
                                hscrollbar_policy=Gtk.PolicyType.NEVER), "settings")
+        # GTK leaves hidden pages in the old colors, so color each one as it appears.
+        for page in self.pages.observe_children():
+            page.connect("map", lambda *_: self.css.load_from_string(
+                theme.fill(CSS, self.control.palette())))
         inner.append(self.pages)
 
         keys = Gtk.EventControllerKey()
@@ -701,6 +743,11 @@ class Pet(Gtk.Application):
         self.title.set_label(self.control.config.name)
         self.settings.show_pet()
         self.settings.note.set_label(problem or "")
+        self.show_theme()
+
+    def show_theme(self):
+        self.css.load_from_string(theme.fill(CSS, self.control.palette()))
+        self.settings.show_theme()
 
     def add_picture(self, path):
         try:

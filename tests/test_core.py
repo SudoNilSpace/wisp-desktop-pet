@@ -13,7 +13,7 @@ from unittest import mock
 
 from wisp import config as config_module
 from wisp import controller as controller_module
-from wisp import imaging, providers, updates
+from wisp import imaging, providers, theme, updates
 from wisp.config import Config
 from wisp.controller import Controller, Follower
 
@@ -90,7 +90,7 @@ class View:
     def refresh(self):
         pass
 
-    hop = show_chat = show_pet = show_update = refresh
+    hop = show_chat = show_pet = show_theme = show_update = refresh
 
     def announce(self, text):
         self.add_bubble(text, "pet")
@@ -237,6 +237,39 @@ class ApiTest(Base):
         with mock.patch.object(providers.Local, "list_models",
                                lambda *_: ["a-paid", "b:free", "c", "d-free"]):
             self.assertEqual(control.provider.list_models(), ["b:free", "d-free", "a-paid", "c"])
+
+
+class ThemeTest(Base):
+    def test_always_readable(self):
+        awkward = [{"background": a, "surface": b, "accent": c, "text": d}
+                   for a in ("#ffffff", "#000000", "#808080") for b in ("#ffffff", "#202020")
+                   for c in ("#ffffff", "#000000", "#777777") for d in ("#ffffff", "#000000")]
+        self.assertEqual(theme.shades(theme.PALETTES["ember"][1])["text"], "#ececec")
+        for name, palette in theme.PALETTES.values():
+            shades = theme.shades(palette)
+            self.assertEqual(shades["text"], palette["text"], name)
+            self.assertGreaterEqual(theme.contrast(shades["text"], shades["surface"]), 7, name)
+            awkward.append(palette)
+        for palette in awkward:
+            shades = theme.shades(palette)
+            for text, behind, least in (("text", "background", 3), ("title", "background", 4),
+                                        ("on_accent", "accent", 4), ("muted", "background", 3)):
+                self.assertGreaterEqual(
+                    theme.contrast(shades[text], shades[behind]), least, (palette, text))
+
+    def test_choosing(self):
+        control = Controller(View(), Config(), Keys(), mock.Mock(recording=False))
+        control.choose_theme("pet")
+        control.choose_pet("moss")
+        self.assertEqual(control.palette(), theme.PALETTES["moss"][1])
+        control.set_color("accent", "#123456")
+        self.assertEqual(control.config["theme"], "custom")
+        control.choose_theme("luma")
+        control.choose_theme("custom")
+        saved = Controller(View(), Config(), Keys(), mock.Mock(recording=False)).palette()
+        self.assertEqual(saved, {**theme.PALETTES["moss"][1], "accent": "#123456"})
+        control.config["colors"]["text"] = "nonsense"  # edited by hand
+        self.assertEqual(control.palette()["text"], "#ececec")
 
 
 class UpdateTest(Base):

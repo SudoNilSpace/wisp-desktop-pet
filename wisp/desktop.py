@@ -4,17 +4,17 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QObject, QPoint, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QLockFile, QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFontDatabase, QIcon, QImage,
                            QImageReader, QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import updates
+from . import theme, updates
 from .config import BUILT_IN, STATE_DIR, WINDOWS, load_position, save_position
 from .controller import Controller, Follower
 from .creature import PET_H, PET_W, Creature
@@ -30,36 +30,36 @@ ADDRESS_HINTS = {"local": "Address (blank to search)", "service": "api.example.c
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 STYLE = """
-#panel { background: #121212; border: 1px solid #2e2e2e; border-radius: 4px; }
-QWidget { color: #ececec; font-family: "JetBrains Mono"; font-size: 14px; }
+#panel { background: $background; border: 1px solid $border; border-radius: 4px; }
+QWidget { color: $text; font-family: "JetBrains Mono"; font-size: 14px; }
 QScrollArea, #page { background: transparent; border: none; }
-#title { color: #ff8a3d; font-weight: 700; }
-#status { color: #9a9a9a; font-size: 11px; }
+#title { color: $title; font-weight: 700; }
+#status { color: $muted; font-size: 11px; }
 QLabel[kind] { border-radius: 2px; }
-QLabel[kind="user"] { background: #f07f35; color: #161616; }
-QLabel[kind="pet"] { background: #212121; }
-QLabel[kind="error"] { background: #4a1a1a; }
-QLineEdit, QComboBox, QPlainTextEdit { background: #1c1c1c; border: 1px solid #2e2e2e;
-  border-radius: 2px; padding: 4px 8px; min-height: 25px; selection-background-color: #f07f35; }
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #f07f35; }
-QComboBox { background: #212121; border: none; padding: 5px 10px; font-weight: 700; }
+QLabel[kind="user"] { background: $accent; color: $on_accent; }
+QLabel[kind="pet"] { background: $surface; }
+QLabel[kind="error"] { background: #4a1a1a; color: #ffecec; }
+QLineEdit, QComboBox, QPlainTextEdit { background: $input; border: 1px solid $border;
+  border-radius: 2px; padding: 4px 8px; min-height: 25px; selection-background-color: $accent; }
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: $accent; }
+QComboBox { background: $surface; border: none; padding: 5px 10px; font-weight: 700; }
 QComboBox::drop-down { border: none; width: 24px; }
-QCheckBox::indicator { width: 18px; height: 18px; background: #1c1c1c;
-  border: 1px solid #555555; border-radius: 2px; }
-QCheckBox::indicator:checked { background: #f07f35; image: url("ICONS/check.png"); }
+QCheckBox::indicator { width: 18px; height: 18px; background: $input;
+  border: 1px solid $outline; border-radius: 2px; }
+QCheckBox::indicator:checked { background: $accent; image: url("ICONS/check.png"); }
 QComboBox::down-arrow { image: url("ICONS/arrow.png"); width: 12px; height: 12px; }
-QComboBox QAbstractItemView { background: #1c1c1c; selection-background-color: #333333; }
-QPushButton { background: #212121; border: none; border-radius: 2px; padding: 4px 10px;
+QComboBox QAbstractItemView { background: $input; selection-background-color: $hover; }
+QPushButton { background: $surface; border: none; border-radius: 2px; padding: 4px 10px;
   min-height: 27px; font-weight: 700; }
-QPushButton:hover { background: #333333; }
-QPushButton:disabled { color: #777777; }
-QPushButton#send { background: #f07f35; color: #161616; }
-QPushButton#send:hover { background: #ff9a57; }
-QPushButton[recording="true"] { background: #b3261e; }
+QPushButton:hover { background: $hover; }
+QPushButton:disabled { color: $muted; }
+QPushButton#send { background: $accent; color: $on_accent; }
+QPushButton#send:hover { background: $accent_hover; }
+QPushButton[recording="true"] { background: #b3261e; color: #ffffff; }
 QScrollBar:vertical { background: transparent; width: 8px; }
-QScrollBar::handle:vertical { background: #333333; min-height: 24px; }
+QScrollBar::handle:vertical { background: $hover; min-height: 24px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QToolTip { background: #1c1c1c; color: #ececec; border: 1px solid #2e2e2e; }
+QToolTip { background: $input; color: $text; border: 1px solid $border; }
 """
 
 
@@ -274,6 +274,22 @@ class Settings(QWidget):
         self.note = text()
         layout.addWidget(self.note)
 
+        layout.addWidget(text("Colors", "title"))
+        self.themes = [key for key, _ in self.control.theme_choices()]
+        self.theme = Choice()
+        self.theme.addItems([name for _, name in self.control.theme_choices()])
+        self.theme.activated.connect(lambda i: self.control.choose_theme(self.themes[i]))
+        layout.addWidget(self.theme)
+        self.colors = {}
+        for part, name in theme.PARTS.items():
+            self.colors[part] = button("", f"Change {name.lower()}",
+                                       lambda part=part: self.pick_color(part))
+            self.colors[part].setFixedWidth(64)
+            line = row(QLabel(name), self.colors[part])
+            line.setStretch(0, 1)
+            layout.addLayout(line)
+        self.show_theme()
+
         layout.addWidget(text("Updates", "title"))
         self.version = text()
         layout.addWidget(self.version)
@@ -428,6 +444,20 @@ class Settings(QWidget):
         self.control.connect_server(self.address.text(), self.key.text().strip(),
                                     self.on_account(self.control.provider))
 
+    def show_theme(self):
+        chosen = self.control.config["theme"]
+        self.theme.setCurrentIndex(self.themes.index(chosen) if chosen in self.themes else 0)
+        for part, value in self.control.palette().items():
+            self.colors[part].setStyleSheet(
+                f"background: {value}; border: 1px solid #808080; min-height: 20px;")
+
+    def pick_color(self, part):
+        # Not a child of the chat, whose style would spill into the dialog.
+        chosen = QColorDialog.getColor(QColor(self.control.palette()[part]), None,
+                                       theme.PARTS[part])
+        if chosen.isValid():
+            self.control.set_color(part, chosen.name())
+
     def show_update(self):
         control = self.control
         self.version.setText(control.update_note)
@@ -524,7 +554,7 @@ class Pet(QObject):
 
     def build_chat(self):
         self.chat = Overlay(CHAT_W, CHAT_H)
-        self.chat.setStyleSheet(STYLE.replace("ICONS", ASSETS.as_posix()))
+        self.chat.setStyleSheet(style_sheet(self.control.palette()))
         self.chat.keyPressEvent = lambda event: (
             self.hide_chat() if event.key() == Qt.Key.Key_Escape else None)
         outer = QVBoxLayout(self.chat)
@@ -681,6 +711,11 @@ class Pet(QObject):
         self.title.setText(self.control.config.name)
         self.settings.show_pet()
         self.settings.note.setText(problem or "")
+        self.show_theme()
+
+    def show_theme(self):
+        self.chat.setStyleSheet(style_sheet(self.control.palette()))
+        self.settings.show_theme()
 
     def add_picture(self, path):
         try:
@@ -878,6 +913,33 @@ def portrait(creature, image):
     pixmap.fill(Qt.GlobalColor.transparent)
     render(creature, image, pixmap)
     return QIcon(pixmap)
+
+
+def style_sheet(palette):
+    """The style in these colors, with a matching arrow and tick."""
+    shades = theme.shades(palette)
+    folder = STATE_DIR / "icons"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, fill, points in (("arrow", shades["text"], ((2, 8), (12, 18), (22, 8))),
+                               ("check", shades["on_accent"], ((5, 12), (10, 17), (19, 7)))):
+        picture = QPixmap(24, 24)
+        picture.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(picture)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath(QPointF(*points[0]))
+        for point in points[1:]:
+            path.lineTo(*point)
+        if name == "arrow":
+            painter.fillPath(path, QColor(fill))
+        else:
+            painter.strokePath(path, QPen(QColor(fill), 3.2))
+        painter.end()
+        # Qt remembers pictures by name, so each color needs its own.
+        file = folder / f"{name}-{fill[1:]}.png"
+        picture.save(str(file))
+    css = STYLE.replace("ICONS/arrow", f"{folder.as_posix()}/arrow-{shades['text'][1:]}")
+    css = css.replace("ICONS/check", f"{folder.as_posix()}/check-{shades['on_accent'][1:]}")
+    return theme.fill(css, palette)
 
 
 def load_style(app):

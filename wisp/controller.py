@@ -2,7 +2,7 @@
 
 The view supplies: post(fn), add_bubble(text, kind), set_bubble(handle, text, kind),
 clear_bubbles(), refresh(), hop(), show_chat(), chat_visible(), set_draft(text),
-show_pet(), load_pixels(path), show_update(), announce(text) and shutdown_pet().
+show_pet(), show_theme(), load_pixels(path), show_update(), announce(text) and shutdown_pet().
 """
 import math
 import re
@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import imaging, updates
+from . import imaging, theme, updates
 from .config import CONFIG_DIR, Config, Keys
 from .providers import PROVIDERS, ProviderError
 from .voice import make_voice
@@ -299,6 +299,38 @@ class Controller:
             provider.sign_in()
             return (*provider.account(), provider.list_models())
         self.background(work, on_done)
+
+    # --- colors --------------------------------------------------------
+    def palette(self):
+        chosen = self.config["theme"]
+        if chosen == "pet":
+            chosen = self.config["pet"]
+        colors = dict(theme.PALETTES.get(chosen, theme.PALETTES["ember"])[1])
+        if chosen == "custom":
+            colors.update((part, color) for part, color in self.config["colors"].items()
+                          if part in colors and theme.valid(color))
+        return colors
+
+    @staticmethod
+    def theme_choices():
+        return [*((key, name) for key, (name, _) in theme.PALETTES.items()),
+                ("pet", "Match my pet"), ("custom", "My own colors")]
+
+    def choose_theme(self, chosen):
+        if chosen == "custom" and not self.config["colors"]:
+            self.config["colors"] = self.palette()  # start from what's showing
+        self.config["theme"] = chosen
+        self.config.save()
+        self.view.show_theme()
+
+    def set_color(self, part, color):
+        """Changing any color makes the current palette the user's own."""
+        if self.palette()[part] == color:
+            return
+        self.config["colors"] = {**self.palette(), part: color}
+        self.config["theme"] = "custom"
+        self.config.save()
+        self.view.show_theme()
 
     # --- updates -------------------------------------------------------
     def watch_for_updates(self):

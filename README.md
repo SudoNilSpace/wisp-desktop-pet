@@ -46,6 +46,12 @@ like. Click the gear in the chat to switch between them, rename them, edit their
 personality or make a new one from a picture. Each pet keeps its own name and
 personality, and switching starts a new conversation.
 
+## Colors
+
+Under **Colors** in Settings, pick a palette based on one of the built-in pets, have it
+follow whichever pet you're using, or change each color yourself. Text is adjusted if your
+colors would make it hard to read.
+
 ## Choose an AI
 
 Click the gear in the chat, then pick one under **Talk to**:
