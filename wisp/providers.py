@@ -51,7 +51,7 @@ def popen(cmd, **kwargs):
 
 
 class Provider:
-    id = label = ai = ""
+    id = label = ai = short = ""
     kind = "command"  # or "key" or "local": what its settings ask for
     link = ""  # where to get a key, or install the command
 
@@ -177,6 +177,10 @@ class Claude(CliProvider):
     command, link = "claude", "https://code.claude.com/docs/en/setup"
     hint = "Install Claude Code to use this."
     login, status = ("auth", "login"), ("auth", "status")
+    short = "Claude"
+
+    def list_models(self, key=None):
+        return ["fable", "opus", "sonnet", "haiku"]  # always the newest of each
 
     def ask(self, prompt, on_text):
         tools = self.config["tools"]
@@ -219,8 +223,31 @@ class ChatGPT(CliProvider):
     hint = "Install the Codex command line (the Codex desktop app is separate)."
     login, status = ("login",), ("login", "status")
     # Codex is a coding agent; the pet only needs it to chat and search.
+    short = "ChatGPT"
     disabled = ("shell_tool", "apps", "browser_use", "computer_use", "multi_agent",
                 "image_generation", "unified_exec", "view_image", "plugins", "hooks")
+
+    def list_models(self, key=None):
+        """The models Codex offers, best first."""
+        exe = self.find()
+        if not exe:
+            return []
+        try:
+            proc = popen([exe, "debug", "models"], env=self.environment())
+            output, _ = proc.communicate(timeout=20)
+        except OSError:
+            return []
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return []
+        for line in output.splitlines():  # there may be warnings around it
+            try:
+                models = json.loads(line)["models"]
+                shown = [m for m in models if m.get("visibility") == "list"]
+                return [m["slug"] for m in sorted(shown, key=lambda m: m.get("priority", 999))]
+            except (ValueError, KeyError, TypeError):
+                continue
+        return []
 
     def __init__(self, config, keys):
         super().__init__(config, keys)
@@ -355,6 +382,7 @@ class ApiProvider(Provider):
 
 class OpenAI(ApiProvider):
     id, label, ai = "openai", "OpenAI API key", "ChatGPT"
+    short = "OpenAI"
     base, link = "https://api.openai.com/v1", "https://platform.openai.com/api-keys"
 
     @staticmethod
@@ -397,12 +425,14 @@ class ChatCompletions(ApiProvider):
 
 class DeepSeek(ChatCompletions):
     id, label, ai = "deepseek", "DeepSeek API key", "DeepSeek"
+    short = "DeepSeek"
     base, link = "https://api.deepseek.com", "https://platform.deepseek.com/api_keys"
 
 
 class Local(ChatCompletions):
     """A model on this computer or network, in Ollama, LM Studio or anything alike."""
     id, label, ai = "local", "Local model", "a local AI model"
+    short = "Local"
     kind, link = "local", "https://ollama.com/download"
     timeout = 600  # the first message may have to load a large model
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

@@ -80,7 +80,7 @@ API keys are billed by their provider, separately from any subscription.
 ## Updates
 
 Wisp tells you when a new version is ready; press **Update** in Settings to install it.
-Tick **Update automatically while I'm away** to have it done for you. Every download is
+Tick **Auto-update while I'm away** to have it done for you. Every download is
 checked against the checksum GitHub publishes. On Linux, updating runs `git pull`.
 
 ## Settings file

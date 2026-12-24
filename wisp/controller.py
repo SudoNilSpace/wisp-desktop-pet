@@ -182,7 +182,7 @@ class Controller:
             return ("talking", "Talking…") if talking else ("thinking", "Thinking…")
         if not self.view.chat_visible() and time.monotonic() - self.last_active > SLEEP_AFTER:
             return "sleeping", ""
-        return "idle", self.provider.label
+        return "idle", f"{self.provider.short} · {self.provider.model or 'default'}"
 
     def close(self):
         self.provider.cancel()
@@ -194,6 +194,15 @@ class Controller:
             self.config["provider"] = provider
             self.config.save()
             self.new_chat()
+
+    def model_choices(self, models):
+        """(model, label) for the picker. None means typing in another name."""
+        current = self.provider.model
+        choices = [] if self.provider.kind == "key" else [("", "Default")]
+        if current and current not in models:
+            choices.append((current, current))
+        choices += [(model, model) for model in models]
+        return [*choices, (None, "Type a name…")]
 
     def choose_model(self, model):
         self.config["models"][self.config["provider"]] = model.strip()
@@ -236,7 +245,7 @@ class Controller:
 
         def work():
             if provider.kind == "command":
-                return (*provider.account(), [])
+                return (*provider.account(), provider.list_models())
             if not self.keys.get(provider.id):
                 return False, "No key saved yet.", []
             return True, "Key saved.", provider.list_models()
@@ -274,7 +283,7 @@ class Controller:
 
         def work():
             provider.sign_in()
-            return (*provider.account(), [])
+            return (*provider.account(), provider.list_models())
         self.background(work, on_done)
 
     # --- updates -------------------------------------------------------

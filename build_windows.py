@@ -3,6 +3,7 @@
 python build_windows.py            dist/Wisp.exe, one file that needs no installing
 python build_windows.py --folder   dist/app/Wisp, which installer.iss packages
 """
+import os
 import sys
 from pathlib import Path
 
@@ -39,5 +40,6 @@ if __name__ == "__main__":
         "--hidden-import", "wisp.desktop",
         "--exclude-module", "wisp.linux", "--exclude-module", "gi",
         "--collect-data", "faster_whisper",
+        "--add-data", f"{Path('wisp/assets').resolve()}{os.pathsep}wisp/assets",
         "--collect-submodules", "keyring.backends",
     ])

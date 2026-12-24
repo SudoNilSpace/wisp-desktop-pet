@@ -272,6 +272,25 @@ class CodexTest(Base):
         ask()
         self.assertIn("Grumpy.", calls[2][1])
 
+    def test_model_choices(self):
+        ai = providers.ChatGPT(Config(), None)
+        catalog = {"models": [
+            {"slug": "small", "visibility": "list", "priority": 2},
+            {"slug": "secret", "visibility": "hide", "priority": 0},
+            {"slug": "big", "visibility": "list", "priority": 1}]}
+        proc = mock.Mock()
+        proc.communicate.return_value = ("WARNING: x\n" + json.dumps(catalog) + "\n", None)
+        with mock.patch.object(ai, "find", lambda: "codex"), \
+                mock.patch.object(providers, "popen", lambda *_, **__: proc):
+            self.assertEqual(ai.list_models(), ["big", "small"])
+        control = Controller(View(), Config(), Keys(), mock.Mock(recording=False))
+        control.choose_provider("chatgpt")
+        names = [model for model, _ in control.model_choices(["big", "small"])]
+        self.assertEqual(names, ["", "big", "small", None])
+        control.choose_model("mine")
+        self.assertIn("mine", [m for m, _ in control.model_choices(["big"])])
+        self.assertIn("mine", control.state()[1])
+
     def test_failure(self):
         _, _, ask = self.ask([{"type": "turn.failed", "error": {"message": "limit"}}])
         with self.assertRaisesRegex(providers.ProviderError, "limit"):

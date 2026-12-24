@@ -212,15 +212,13 @@ class Settings(Gtk.Box):
             self.finding.append(widget)
         self.append(self.finding)
 
-        models = Gtk.Box(spacing=6)
-        self.model = Gtk.Entry(hexpand=True, placeholder_text="Default model")
-        self.model.connect("changed", self.on_model)
-        models.append(self.model)
-        self.pick = Gtk.DropDown.new_from_strings(["Models"])
-        self.pick.connect("notify::selected", self.on_pick)
-        models.append(self.pick)
         self.heading("Model")
-        self.append(models)
+        self.model = Gtk.DropDown()
+        self.model.connect("notify::selected", self.on_model)
+        self.append(self.model)
+        self.typed = Gtk.Entry(placeholder_text="Exact model name")
+        self.typed.connect("changed", self.on_typed)
+        self.append(self.typed)
 
         self.heading("Pet")
         pets = Gtk.Box(spacing=6)
@@ -261,7 +259,7 @@ class Settings(Gtk.Box):
         self.append(self.version)
         self.update_button = button("Check for updates", "", self.on_update)
         self.append(self.update_button)
-        auto = Gtk.CheckButton(label="Update automatically while I'm away",
+        auto = Gtk.CheckButton(label="Auto-update while I'm away",
                                active=self.control.config["auto_update"])
         auto.connect("toggled", lambda b: self.control.set_auto_update(b.get_active()))
         self.append(auto)
@@ -278,7 +276,6 @@ class Settings(Gtk.Box):
         provider = control.provider
         self.loading = True
         self.provider.set_selected(self.ids.index(provider.id))
-        self.model.set_text(provider.model)
         self.key.set_text("")
         self.note.set_label("")
         self.show_pet()
@@ -366,9 +363,12 @@ class Settings(Gtk.Box):
 
     def show_models(self, models):
         loading, self.loading = self.loading, True
-        self.models = models
-        self.pick.set_model(Gtk.StringList.new(["Pick…", *models]))
-        self.pick.set_visible(bool(models))
+        choices = self.control.model_choices(models)
+        self.models = [model for model, _ in choices]
+        self.model.set_model(Gtk.StringList.new([label for _, label in choices]))
+        self.model.set_selected(self.models.index(self.control.provider.model)
+                                if self.control.provider.model in self.models else 0)
+        self.typed.set_visible(False)
         self.loading = loading
 
     def on_provider(self, *_):
@@ -406,13 +406,20 @@ class Settings(Gtk.Box):
         Gio.AppInfo.launch_default_for_uri(self.control.provider.link, None)
 
     def on_model(self, *_):
-        if not self.loading:
-            self.control.choose_model(self.model.get_text())
+        index = self.model.get_selected()
+        if self.loading or index >= len(self.models):
+            return
+        model = self.models[index]
+        self.typed.set_visible(model is None)
+        if model is None:
+            self.typed.set_text("")
+            self.typed.grab_focus()
+        else:
+            self.control.choose_model(model)
 
-    def on_pick(self, *_):
-        index = self.pick.get_selected()
-        if not self.loading and 0 < index <= len(self.models):
-            self.model.set_text(self.models[index - 1])
+    def on_typed(self, *_):
+        if self.typed.get_text().strip():
+            self.control.choose_model(self.typed.get_text())
 
     def on_name(self, *_):
         if not self.loading:

@@ -2,14 +2,16 @@
 import getpass
 import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QObject, QPoint, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QIcon, QImage, QImageReader,
-                           QPainter, QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFontDatabase, QIcon, QImage,
+                           QImageReader, QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
-                               QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget,
+                               QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+                               QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import updates
@@ -19,26 +21,34 @@ from .creature import PET_H, PET_W, Creature
 from .imaging import MAX_SIZE
 from .providers import PROVIDERS
 
-CHAT_W, CHAT_H = 380, 470
+CHAT_W, CHAT_H = 360, 440  # the same as on Linux
+ASSETS = Path(__file__).resolve().parent / "assets"
 RESTING = STATE_DIR / "resting"
 LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama"}
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 STYLE = """
 #panel { background: #121212; border: 1px solid #2e2e2e; border-radius: 4px; }
-QWidget { color: #ececec; font-size: 13px; }
+QWidget { color: #ececec; font-family: "JetBrains Mono"; font-size: 14px; }
 QScrollArea, #page { background: transparent; border: none; }
 #title { color: #ff8a3d; font-weight: 700; }
 #status { color: #9a9a9a; font-size: 11px; }
-QLabel[kind] { padding: 8px 12px; border-radius: 2px; }
+QLabel[kind] { border-radius: 2px; }
 QLabel[kind="user"] { background: #f07f35; color: #161616; }
 QLabel[kind="pet"] { background: #212121; }
 QLabel[kind="error"] { background: #4a1a1a; }
 QLineEdit, QComboBox, QPlainTextEdit { background: #1c1c1c; border: 1px solid #2e2e2e;
-  border-radius: 2px; padding: 6px; selection-background-color: #f07f35; }
+  border-radius: 2px; padding: 4px 8px; min-height: 25px; selection-background-color: #f07f35; }
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #f07f35; }
+QComboBox { background: #212121; border: none; padding: 5px 10px; font-weight: 700; }
+QComboBox::drop-down { border: none; width: 24px; }
+QCheckBox::indicator { width: 18px; height: 18px; background: #1c1c1c;
+  border: 1px solid #555555; border-radius: 2px; }
+QCheckBox::indicator:checked { background: #f07f35; image: url("ICONS/check.png"); }
+QComboBox::down-arrow { image: url("ICONS/arrow.png"); width: 12px; height: 12px; }
 QComboBox QAbstractItemView { background: #1c1c1c; selection-background-color: #333333; }
-QPushButton { background: #212121; border: none; border-radius: 2px; padding: 6px 10px; }
+QPushButton { background: #212121; border: none; border-radius: 2px; padding: 4px 10px;
+  min-height: 27px; font-weight: 700; }
 QPushButton:hover { background: #333333; }
 QPushButton:disabled { color: #777777; }
 QPushButton#send { background: #f07f35; color: #161616; }
@@ -220,10 +230,12 @@ class Settings(QWidget):
 
         layout.addWidget(text("Model", "title"))
         self.model = Choice()
-        self.model.setEditable(True)
-        self.model.lineEdit().setPlaceholderText("Default model")
-        self.model.editTextChanged.connect(self.control.choose_model)
+        self.model.activated.connect(self.on_model)
         layout.addWidget(self.model)
+        self.typed = QLineEdit(placeholderText="Exact model name")
+        self.typed.textEdited.connect(
+            lambda name: name.strip() and self.control.choose_model(name))
+        layout.addWidget(self.typed)
 
         layout.addWidget(text("Pet", "title"))
         self.pet = Choice()
@@ -262,7 +274,7 @@ class Settings(QWidget):
         layout.addWidget(self.version)
         self.update_button = button("Check for updates", "", self.on_update)
         layout.addWidget(self.update_button)
-        auto = QCheckBox("Update automatically while I'm away")
+        auto = QCheckBox("Auto-update while I'm away")
         auto.setChecked(self.control.config["auto_update"])
         auto.toggled.connect(self.control.set_auto_update)
         layout.addWidget(auto)
@@ -347,11 +359,22 @@ class Settings(QWidget):
             self.load()
 
     def show_models(self, models):
-        self.model.blockSignals(True)
+        choices = self.control.model_choices(models)
+        self.models = [model for model, _ in choices]
         self.model.clear()
-        self.model.addItems(models)
-        self.model.setEditText(self.control.provider.model)
-        self.model.blockSignals(False)
+        self.model.addItems([label for _, label in choices])
+        current = self.control.provider.model
+        self.model.setCurrentIndex(self.models.index(current) if current in self.models else 0)
+        self.typed.hide()
+
+    def on_model(self, index):
+        model = self.models[index]
+        self.typed.setVisible(model is None)
+        if model is None:
+            self.typed.clear()
+            self.typed.setFocus()
+        else:
+            self.control.choose_model(model)
 
     def on_provider(self, index):
         self.control.choose_provider(self.ids[index])
@@ -463,7 +486,7 @@ class Pet(QObject):
 
     def build_chat(self):
         self.chat = Overlay(CHAT_W, CHAT_H)
-        self.chat.setStyleSheet(STYLE)
+        self.chat.setStyleSheet(STYLE.replace("ICONS", ASSETS.as_posix()))
         self.chat.keyPressEvent = lambda event: (
             self.hide_chat() if event.key() == Qt.Key.Key_Escape else None)
         outer = QVBoxLayout(self.chat)
@@ -475,6 +498,9 @@ class Pet(QObject):
 
         self.title = text(self.control.config.name, "title")
         self.status = text()
+        for label in (self.title, self.status):
+            label.setWordWrap(False)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         titles = QVBoxLayout()
         titles.setSpacing(0)
         titles.addWidget(self.title)
@@ -527,6 +553,7 @@ class Pet(QObject):
         label = QLabel(value)
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setWordWrap(True)
+        label.setContentsMargins(12, 8, 12, 8)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         side = Qt.AlignmentFlag.AlignRight if kind == "user" else Qt.AlignmentFlag.AlignLeft
         # Add it first: the text is measured with the font the panel gives it.
@@ -539,11 +566,14 @@ class Pet(QObject):
         label.ensurePolished()
         widest = max(label.fontMetrics().horizontalAdvance(line)
                      for line in value.split("\n"))
-        label.setFixedWidth(min(widest + 40, CHAT_W - 70))
         label.setText(value)
         label.setProperty("kind", kind)
         label.style().unpolish(label)
         label.style().polish(label)
+        width = min(widest + 26, CHAT_W - 42)
+        # Without an exact height, Qt cuts the last lines off long messages.
+        label.setMinimumSize(0, 0)
+        label.setFixedSize(width, label.heightForWidth(width))
 
     def clear_bubbles(self):
         while self.bubbles.count() > 1:
@@ -579,7 +609,8 @@ class Pet(QObject):
         mood, status = self.control.state()
         recording, busy = self.control.voice.recording, self.control.busy
         self.pet.creature.mood = mood
-        self.status.setText(status)
+        self.status.setText(self.status.fontMetrics().elidedText(
+            status, Qt.TextElideMode.ElideRight, self.status.width()))
         self.mic.setText("Done" if recording else "Talk")
         self.mic.setEnabled(not self.control.transcribing and not busy)
         if self.mic.property("recording") != recording:
@@ -811,6 +842,13 @@ def portrait(creature, image):
     return QIcon(pixmap)
 
 
+def load_style(app):
+    """Look the same on every version of Windows, and the same as on Linux."""
+    app.setStyle("Fusion")
+    for font in ASSETS.glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(font))
+
+
 def smoke_test(pet, app):
     """Used by the build: exercise the parts packaging tends to break."""
     import faster_whisper
@@ -829,6 +867,8 @@ def smoke_test(pet, app):
     if pet.tray:
         pet.close_pet()
         pet.open_pet()
+    if "JetBrains Mono" not in QFontDatabase.families():
+        raise RuntimeError("the font is missing")
     print("tray:", bool(pet.tray))
     QTimer.singleShot(1500, app.quit)
 
@@ -836,6 +876,7 @@ def smoke_test(pet, app):
 def main(argv):
     app = QApplication(argv)
     app.setQuitOnLastWindowClosed(False)
+    load_style(app)
     app.setApplicationDisplayName("Wisp")
     app.setWindowIcon(portrait(Creature(), None))
     STATE_DIR.mkdir(parents=True, exist_ok=True)
