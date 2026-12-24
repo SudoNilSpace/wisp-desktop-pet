@@ -1,0 +1,279 @@
+"""What the pet does, independent of how its windows are drawn.
+
+The view supplies: post(fn), add_bubble(text, kind), set_bubble(handle, text, kind),
+clear_bubbles(), refresh(), hop(), show_chat(), chat_visible(), set_draft(text)
+and load_pixels(path).
+"""
+import math
+import threading
+import time
+
+from . import imaging
+from .config import CONFIG_DIR, Config, Keys
+from .providers import PROVIDERS, CliProvider, ProviderError
+from .voice import make_voice
+
+SLEEP_AFTER = 180
+MAX_RECORDING = 90
+
+
+class Controller:
+    def __init__(self, view, config=None, keys=None, voice=None):
+        self.view = view
+        self.config = Config() if config is None else config
+        self.keys = Keys() if keys is None else keys
+        self.voice = make_voice(self.config) if voice is None else voice
+        self.transcribing = False
+        self.busy = False
+        self.reply = None  # [bubble handle, has text arrived]
+        self.record_timer = None
+        self.last_active = time.monotonic()
+        self.connect()
+
+    # --- conversation --------------------------------------------------
+    def connect(self):
+        """Start a fresh conversation with the chosen AI."""
+        kind = PROVIDERS.get(self.config["provider"], PROVIDERS["claude"])
+        self.provider = kind(self.config, self.keys)
+
+    def greet(self):
+        self.view.add_bubble(f"Hi, I'm {self.config['name']}! Type to me, or press Talk.", "pet")
+
+    def new_chat(self):
+        self.stop()
+        self.connect()
+        self.view.clear_bubbles()
+        self.greet()
+        self.view.refresh()
+
+    def stop(self):
+        if not self.busy:
+            return
+        old, self.busy = self.provider, False
+        # Carry the conversation on from the last finished reply.
+        self.connect()
+        for field in ("session", "history"):
+            if hasattr(old, field):
+                setattr(self.provider, field, getattr(old, field))
+        old.cancel()
+        if self.reply and not self.reply[1]:
+            self.view.set_bubble(self.reply[0], "(stopped)", "pet")
+        self.reply = None
+        self.view.refresh()
+
+    def send(self, text):
+        text = text.strip()
+        if not text or self.busy:
+            return
+        self.touch()
+        self.view.add_bubble(text, "user")
+        self.busy = True
+        provider = self.provider
+        reply = self.reply = [self.view.add_bubble("…", "pet"), False]
+
+        def on_text(partial):
+            def show():
+                if self.reply is reply and partial.strip():
+                    reply[1] = True
+                    self.view.set_bubble(reply[0], partial.strip(), "pet")
+            self.view.post(show)
+
+        def on_done(final, error):
+            if self.reply is not reply:
+                return  # stopped
+            if error and reply[1]:
+                self.view.add_bubble(error, "error")
+            elif error:
+                self.view.set_bubble(reply[0], error, "error")
+            else:
+                self.view.set_bubble(reply[0], final or "(no reply)", "pet")
+            self.busy, self.reply = False, None
+            self.touch()
+            self.view.hop()
+            self.view.refresh()
+
+        def work():
+            final = error = None
+            try:
+                final = provider.ask(text, on_text)
+            except ProviderError as err:
+                error = str(err)
+            except Exception as err:  # keep the pet alive whatever happens
+                error = f"Something went wrong: {err}"
+            self.view.post(lambda: on_done(final, error))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.view.refresh()
+
+    # --- voice ---------------------------------------------------------
+    def toggle_talk(self):
+        if self.voice.recording:
+            self.finish_talk()
+            return
+        if self.transcribing or self.busy:
+            return
+        self.view.show_chat()
+        try:
+            self.voice.start()
+        except Exception as err:  # missing mic, driver or voice install
+            self.view.add_bubble(f"I can't record: {err}", "error")
+            return
+        self.record_timer = threading.Timer(
+            MAX_RECORDING, lambda: self.view.post(self.finish_talk))
+        self.record_timer.daemon = True
+        self.record_timer.start()
+        self.view.refresh()
+
+    def finish_talk(self):
+        if not self.voice.recording:
+            return
+        self.record_timer.cancel()
+        self.transcribing = True
+        finish = self.voice.stop()
+
+        def done(text, error):
+            self.transcribing = False
+            if error:
+                self.view.add_bubble(error, "error")
+            elif not text:
+                self.view.add_bubble("I didn't catch that. Try again?", "pet")
+            elif self.busy:
+                self.view.set_draft(text)
+            else:
+                self.send(text)
+            self.view.refresh()
+
+        def work():
+            text, error = "", None
+            try:
+                text = finish()
+            except Exception as err:
+                error = f"Transcription failed: {err}"
+            self.view.post(lambda: done(text, error))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.view.refresh()
+
+    # --- state ---------------------------------------------------------
+    def touch(self):
+        self.last_active = time.monotonic()
+
+    def state(self):
+        """(mood, status line)"""
+        if self.voice.recording:
+            return "listening", "Listening… press Done when finished"
+        if self.transcribing:
+            return "thinking", ("Working out what you said…" if self.voice.ready else
+                                "Loading speech model (first time downloads it)…")
+        if self.busy:
+            talking = self.reply is not None and self.reply[1]
+            return ("talking", "Talking…") if talking else ("thinking", "Thinking…")
+        if not self.view.chat_visible() and time.monotonic() - self.last_active > SLEEP_AFTER:
+            return "sleeping", ""
+        return "idle", self.provider.label
+
+    def close(self):
+        self.provider.cancel()
+        self.voice.close()
+
+    # --- settings ------------------------------------------------------
+    def choose_provider(self, provider):
+        if provider != self.config["provider"]:
+            self.config["provider"] = provider
+            self.config.save()
+            self.new_chat()
+
+    def choose_model(self, model):
+        self.config["models"][self.config["provider"]] = model.strip()
+        self.config.save()
+
+    def rename(self, name):
+        if name.strip():
+            self.config["name"] = name.strip()
+            self.config.save()
+
+    def background(self, work, on_done):
+        """Run work() on a thread, then on_done(result, error) on the UI thread."""
+        def run():
+            result = error = None
+            try:
+                result = work()
+            except Exception as err:
+                error = str(err)
+            self.view.post(lambda: on_done(result, error))
+        threading.Thread(target=run, daemon=True).start()
+
+    def check_account(self, on_done):
+        """on_done((ready, message, models), error)"""
+        provider = self.provider
+
+        def work():
+            if isinstance(provider, CliProvider):
+                return (*provider.account(), [])
+            if not self.keys.get(provider.id):
+                return False, "No key saved yet.", []
+            return True, "Key saved.", provider.list_models()
+        self.background(work, on_done)
+
+    def save_key(self, key, on_done):
+        """Check the key with the AI before keeping it."""
+        provider = self.provider
+
+        def work():
+            models = provider.list_models(key)
+            self.keys.set(provider.id, key)
+            return True, "Key works, saved.", models
+        self.background(work, on_done)
+
+    def sign_in(self, on_done):
+        provider = self.provider
+
+        def work():
+            provider.sign_in()
+            return (*provider.account(), [])
+        self.background(work, on_done)
+
+    def use_picture(self, path, remove_background):
+        """Turn any picture into the pet. Raises OSError or ValueError."""
+        width, height, pixels = self.view.load_pixels(path)
+        width, height, pixels = imaging.prepare(width, height, pixels, remove_background)
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        target = CONFIG_DIR / "pet.png"
+        target.write_bytes(imaging.png(width, height, pixels))
+        self.config["image"] = str(target)
+        self.config.save()
+
+    def use_wisp(self):
+        self.config["image"] = ""
+        self.config.save()
+
+
+class Follower:
+    """Eases a window towards the cursor while it is dragged."""
+
+    def __init__(self, lag):
+        self.lag = lag
+        self.target = None
+        self.dragging = self.moved = False
+
+    def begin(self, cursor, window):
+        self.cursor, self.window = cursor, window
+        self.at = [float(window[0]), float(window[1])]
+        self.target = window
+        self.dragging, self.moved = True, False
+        self.time = time.monotonic()
+
+    def step(self, cursor, clamp):
+        """New (x, y) for this frame, and whether to keep going."""
+        now = time.monotonic()
+        elapsed, self.time = now - self.time, now
+        if self.dragging and cursor:
+            dx, dy = cursor[0] - self.cursor[0], cursor[1] - self.cursor[1]
+            if self.moved or math.hypot(dx, dy) > 6:
+                self.moved = True
+                self.target = clamp(self.window[0] + dx, self.window[1] + dy)
+        ease = 1 - math.exp(-elapsed / self.lag) if self.lag > 0 else 1
+        for i in (0, 1):
+            self.at[i] += (self.target[i] - self.at[i]) * ease
+        spot = round(self.at[0]), round(self.at[1])
+        return spot, self.dragging or spot != tuple(self.target)
