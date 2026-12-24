@@ -1,4 +1,6 @@
 import json
+import os
+import sys
 import tempfile
 import threading
 import time
@@ -8,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from wisp import config as config_module
+from wisp import controller as controller_module
 from wisp import imaging, providers
 from wisp.config import Config
 from wisp.controller import Controller, Follower
@@ -73,7 +76,10 @@ class View:
     def refresh(self):
         pass
 
-    hop = show_chat = refresh
+    hop = show_chat = show_pet = refresh
+
+    def load_pixels(self, _path):
+        return 2, 1, b"\x00\x00\x00\xff" * 2
 
     def chat_visible(self):
         return True
@@ -94,6 +100,7 @@ class Base(unittest.TestCase):
         for name, value in (("CONFIG_DIR", self.folder),
                             ("CONFIG_FILE", self.folder / "config.json")):
             self.enterContext(mock.patch.object(config_module, name, value))
+        self.enterContext(mock.patch.object(controller_module, "CONFIG_DIR", self.folder))
 
 
 class ApiTest(Base):
@@ -168,6 +175,9 @@ class CodexTest(Base):
         ask()
         self.assertEqual(calls[1][0][-3:], ["resume", "t1", "-"])
         self.assertEqual(calls[1][1], "hello")
+        ai.config.change_pet(personality="Grumpy.")
+        ask()
+        self.assertIn("Grumpy.", calls[2][1])
 
     def test_failure(self):
         _, _, ask = self.ask([{"type": "turn.failed", "error": {"message": "limit"}}])
@@ -187,8 +197,22 @@ class ConfigTest(Base):
         config = Config()
         config.save()
         config = Config()
-        self.assertEqual((config["name"], config["models"]["claude"]), ("Bob", "opus"))
+        self.assertEqual((config.name, config["models"]["claude"]), ("Bob", "opus"))
         self.assertNotIn("model", config)
+        self.assertEqual(config["pet"], "wisp")
+
+    def test_old_picture_becomes_a_pet(self):
+        self.write(json.dumps({
+            "name": "Bob", "image": "~/bob.png",
+            "personality": config_module.OLD_PERSONALITY + "powered by Claude. Be warm."}))
+        config = Config()
+        for _ in range(2):  # the same after saving and loading again
+            self.assertEqual(config["pet"], "bob")
+            self.assertEqual(config.pet()["image"], "~/bob.png")
+            self.assertNotIn("powered by", config.pet()["personality"])
+            config.save()
+            config = Config()
+        self.assertEqual(len(config["pets"]), 1)
 
     def test_broken_file_is_kept(self):
         self.write('{"name": "Bob" "x": 1}')
@@ -196,6 +220,88 @@ class ConfigTest(Base):
         self.assertIn("couldn't read", config.problem)
         config.save()
         self.assertIn("Bob", (self.folder / "config.broken.json").read_text())
+
+
+class PetTest(Base):
+    def test_make_switch_and_delete(self):
+        control = Controller(View(), Config(), Keys(), mock.Mock(recording=False))
+        control.add_picture("/x/my-cat.png", False)
+        control.add_picture("/x/my_cat.png", False)
+        config = Config()
+        self.assertEqual(config["pet"], "my-cat-2")
+        self.assertEqual(config.name, "My cat")
+        picture = Path(config.pet()["image"])
+        self.assertTrue(picture.exists())
+        control.set_personality("Grumpy.")
+        control.choose_pet("moss")
+        self.assertNotIn("Grumpy", control.config.instructions("Claude"))
+        control.remove_pet()  # built-in pets can't be deleted
+        self.assertEqual(control.config["pet"], "moss")
+        control.choose_pet("my-cat-2")
+        self.assertIn("Grumpy.", control.config.instructions("Claude"))
+        control.remove_pet()
+        self.assertFalse(picture.exists())
+        self.assertEqual(control.config["pet"], "wisp")
+        self.assertIn("my-cat", control.config.pet_ids())
+
+    def test_deleting_keeps_the_users_own_file(self):
+        original = self.folder / "mine.png"
+        original.write_bytes(b"x")
+        config = Config()
+        config.remove_pet(config.add_pet("Mine", str(original)))
+        self.assertTrue(original.exists())
+
+
+class FindTest(Base):
+    def install(self, folder):
+        """Something like what npm or an installer leaves behind."""
+        folder.mkdir(parents=True)
+        if sys.platform == "win32":
+            (folder / "codex").write_text("#!/bin/sh\n")  # npm adds this one too
+            path = folder / "codex.cmd"
+            path.write_text("@echo Not logged in\n@exit /b 1\n")
+        else:
+            path = folder / "codex"
+            path.write_text("#!/bin/sh\necho Not logged in\nexit 1\n")
+            path.chmod(0o755)
+        return path
+
+    def test_chosen_command(self):
+        ai = providers.ChatGPT(Config(), None)
+        path = self.install(self.folder / "somewhere odd")
+        ai.config["commands"]["codex"] = str(path)
+        self.assertEqual(ai.find(), str(path))
+        self.assertEqual(ai.account(), (False, "Installed, but not signed in."))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_installed_while_running(self):
+        for where in (r"Programs\OpenAI\Codex\bin", r"Microsoft\WinGet\Links"):
+            local = self.folder / where.split("\\")[-1]
+            path = self.install(local / where)
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local), "PATH": ""}):
+                self.assertEqual(providers.ChatGPT(Config(), None).find().lower(),
+                                 str(path).lower())
+
+    @unittest.skipUnless(os.environ.get("CI") and sys.platform == "win32",
+                         "edits the real user PATH, so only on a build machine")
+    def test_path_changed_while_running(self):
+        import winreg
+        path = self.install(self.folder / "new")
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            try:
+                before = winreg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                before = None
+            winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, str(self.folder / "new"))
+            try:
+                with mock.patch.dict(os.environ, {"PATH": ""}):
+                    self.assertEqual(providers.ChatGPT(Config(), None).find().lower(),
+                                     str(path).lower())
+            finally:
+                if before:
+                    winreg.SetValueEx(key, "Path", 0, before[1], before[0])
+                else:
+                    winreg.DeleteValue(key, "Path")
 
 
 class StopTest(Base):

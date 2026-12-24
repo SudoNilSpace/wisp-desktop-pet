@@ -1,15 +1,18 @@
 """The pet's windows on Windows, using Qt. Also runs on Linux for testing."""
+import getpass
 import os
 import sys
 
 from PySide6.QtCore import QLockFile, QObject, QPoint, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QIcon, QImage, QImageReader,
                            QPainter, QPainterPath, QPen, QPixmap)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame,
-                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
+                               QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from .config import STATE_DIR, WINDOWS, load_position, save_position
+from .config import BUILT_IN, STATE_DIR, WINDOWS, load_position, save_position
 from .controller import Controller, Follower
 from .creature import PET_H, PET_W, Creature
 from .imaging import MAX_SIZE
@@ -28,9 +31,9 @@ QLabel[kind] { padding: 8px 12px; border-radius: 2px; }
 QLabel[kind="user"] { background: #f07f35; color: #161616; }
 QLabel[kind="pet"] { background: #212121; }
 QLabel[kind="error"] { background: #4a1a1a; }
-QLineEdit, QComboBox { background: #1c1c1c; border: 1px solid #2e2e2e;
+QLineEdit, QComboBox, QPlainTextEdit { background: #1c1c1c; border: 1px solid #2e2e2e;
   border-radius: 2px; padding: 6px; selection-background-color: #f07f35; }
-QLineEdit:focus, QComboBox:focus { border-color: #f07f35; }
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border-color: #f07f35; }
 QComboBox QAbstractItemView { background: #1c1c1c; selection-background-color: #333333; }
 QPushButton { background: #212121; border: none; border-radius: 2px; padding: 6px 10px; }
 QPushButton:hover { background: #333333; }
@@ -110,8 +113,9 @@ class PetWindow(Overlay):
         self.setToolTip("Click to chat · right-click to talk · "
                         "middle-click to close · drag to move")
 
-    def set_image(self, path):
-        """Show a picture ("" for Wisp). Returns a problem to report, or None."""
+    def set_look(self, name, path):
+        """Show a built-in pet, or a picture. Returns a problem to report, or None."""
+        self.creature.look_name = name
         self.picture = self.creature.image_size = None
         if path:
             reader = QImageReader(os.path.expanduser(path))
@@ -135,14 +139,14 @@ class PetWindow(Overlay):
         if event.button() == Qt.MouseButton.LeftButton:
             self.app.drag_end()
         elif event.button() == Qt.MouseButton.MiddleButton:
-            self.app.shutdown_pet()
+            self.app.close_pet()
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        self.app.use_picture(event.mimeData().urls()[0].toLocalFile())
+        self.app.add_picture(event.mimeData().urls()[0].toLocalFile())
 
 
 def button(label, tip, callback):
@@ -167,6 +171,13 @@ def row(*widgets):
     return layout
 
 
+class Choice(QComboBox):
+    """Ignores the wheel, so scrolling the page can't change it by accident."""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
 class Settings(QWidget):
     """The page behind the gear button."""
 
@@ -176,11 +187,11 @@ class Settings(QWidget):
         self.app, self.control = app, app.control
         self.ids = list(PROVIDERS)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 6, 0)
         layout.setSpacing(8)
 
         layout.addWidget(text("Talk to", "title"))
-        self.provider = QComboBox()
+        self.provider = Choice()
         self.provider.addItems([p.label for p in PROVIDERS.values()])
         self.provider.activated.connect(self.on_provider)
         layout.addWidget(self.provider)
@@ -192,25 +203,41 @@ class Settings(QWidget):
         self.account = text()
         self.sign_in = button("Sign in", "Opens your browser", self.on_sign_in)
         self.link = button("", "Opens your browser", self.open_link)
-        account = row(self.account, self.sign_in, self.link)
+        account = row(self.account, self.sign_in)
         account.setStretch(0, 1)
         layout.addLayout(account)
+        self.locate = button("Find it…", "Show me where the command is", self.find_command)
+        self.recheck = button("Check again", "Look for it again", self.load)
+        layout.addLayout(row(self.link, self.locate, self.recheck))
 
         layout.addWidget(text("Model", "title"))
-        self.model = QComboBox()
+        self.model = Choice()
         self.model.setEditable(True)
         self.model.lineEdit().setPlaceholderText("Default model")
         self.model.editTextChanged.connect(self.control.choose_model)
         layout.addWidget(self.model)
 
         layout.addWidget(text("Pet", "title"))
+        self.pet = Choice()
+        self.pet.activated.connect(lambda i: self.control.choose_pet(self.pet_ids[i]))
+        self.remove_button = button("Delete", "Delete this pet", self.remove_pet)
+        pets = row(self.pet, self.remove_button)
+        pets.setStretch(0, 1)
+        layout.addLayout(pets)
         self.name = QLineEdit(placeholderText="Name")
         self.name.textEdited.connect(self.on_name)
         layout.addWidget(self.name)
-        choose = button("Choose picture…", "Or drop a picture on the pet", self.choose)
-        choose.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout.addWidget(text("Personality", "title"))
+        self.personality = QPlainTextEdit(tabChangesFocus=True)
+        self.personality.setFixedHeight(100)
+        layout.addWidget(self.personality)
         layout.addLayout(row(
-            choose, button("Use Wisp", "Go back to the built-in pet", app.use_wisp)))
+            button("Save personality", "Used from the next message on", self.save_personality),
+            button("Reset", "Go back to the original", self.reset_personality)))
+
+        layout.addWidget(text("Make a pet", "title"))
+        layout.addWidget(button("New pet from picture…", "Or drop a picture on the pet",
+                                self.choose))
         self.cutout = QCheckBox("Remove plain background")
         self.cutout.setChecked(True)
         layout.addWidget(self.cutout)
@@ -228,14 +255,16 @@ class Settings(QWidget):
         provider = self.control.provider
         self.provider.setCurrentIndex(self.ids.index(provider.id))
         self.show_models([])
-        self.name.setText(self.control.config["name"])
         self.key.clear()
         self.note.clear()
+        self.show_pet()
         self.key.setVisible(provider.uses_key)
         self.save.setVisible(provider.uses_key)
         self.sign_in.hide()
-        self.link.setText("Get a key" if provider.uses_key else "Install")
+        self.link.setText("Get a key" if provider.uses_key else "How to install")
         self.link.setVisible(provider.uses_key)
+        self.locate.hide()
+        self.recheck.hide()
         self.account.setText("Checking…")
         self.control.check_account(self.on_account(provider))
 
@@ -250,10 +279,46 @@ class Settings(QWidget):
                 self.sign_in.setVisible(installed and not ready)
                 self.sign_in.setEnabled(True)
                 self.link.setVisible(not installed)
+                self.locate.setVisible(not ready)
+                self.recheck.setVisible(not ready)
             elif ready:
                 self.key.clear()
             self.show_models(models)
         return show
+
+    def show_pet(self):
+        config = self.control.config
+        self.pet_ids = config.pet_ids()
+        self.pet.clear()
+        self.pet.addItems([config.pet(i)["name"] for i in self.pet_ids])
+        self.pet.setCurrentIndex(self.pet_ids.index(config["pet"]))
+        self.remove_button.setVisible(config["pet"] not in BUILT_IN)
+        self.name.setText(config.name)
+        self.personality.setPlainText(config.pet()["personality"])
+
+    def remove_pet(self):
+        name = self.control.config.name
+        if QMessageBox.question(self, "Delete pet", f"Delete {name} for good?") \
+                == QMessageBox.StandardButton.Yes:
+            self.control.remove_pet()
+
+    def save_personality(self):
+        self.control.set_personality(self.personality.toPlainText())
+        self.show_pet()
+        self.note.setText(f"Saved. {self.control.config.name} will use it from now on.")
+
+    def reset_personality(self):
+        self.control.set_personality("")
+        self.show_pet()
+        self.note.setText("Back to the original personality.")
+
+    def find_command(self):
+        command = self.control.provider.command
+        path, _ = QFileDialog.getOpenFileName(self, f"Find the {command} command", "",
+                                              f"{command} ({command}*);;All files (*)")
+        if path:
+            self.control.choose_command(path)
+            self.load()
 
     def show_models(self, models):
         self.model.blockSignals(True)
@@ -282,14 +347,15 @@ class Settings(QWidget):
 
     def on_name(self, name):
         self.control.rename(name)
-        self.app.title.setText(self.control.config["name"])
+        self.app.title.setText(self.control.config.name)
+        self.pet.setItemText(self.pet.currentIndex(), self.control.config.name)
 
     def choose(self):
         patterns = " ".join(f"*.{bytes(f).decode()}" for f in QImageReader.supportedImageFormats())
         path, _ = QFileDialog.getOpenFileName(
             self, "Choose a picture for your pet", "", f"Pictures ({patterns})")
         if path:
-            self.app.use_picture(path)
+            self.app.add_picture(path)
 
 
 def launch_command():
@@ -330,12 +396,13 @@ class Pet(QObject):
         self.follower = Follower(config["drag_lag"])
         self.frame = 0
         self.pet = PetWindow(self)
+        self.build_tray()
         self.build_chat()
         area = QApplication.primaryScreen().availableGeometry()
         self.move(*(load_position()
                     or (area.right() - PET_W - 40, area.bottom() - PET_H)))
         self.pet.show()
-        problems = [p for p in (config.problem, self.pet.set_image(config["image"])) if p]
+        problems = [p for p in (config.problem, self.set_look()) if p]
         for problem in problems:
             self.add_bubble(problem, "error")
         if problems:
@@ -359,7 +426,7 @@ class Pet(QObject):
         inner = QVBoxLayout(panel)
         inner.setContentsMargins(12, 12, 12, 12)
 
-        self.title = text(self.control.config["name"], "title")
+        self.title = text(self.control.config.name, "title")
         self.status = text()
         titles = QVBoxLayout()
         titles.setSpacing(0)
@@ -367,7 +434,8 @@ class Pet(QObject):
         titles.addWidget(self.status)
         self.gear = button("⚙", "Settings", self.toggle_settings)
         header = row(button("New", "Start a new conversation", self.control.new_chat),
-                     self.gear, button("Quit", "Send the pet home", self.shutdown_pet),
+                     self.gear, button("Hide", "Close the pet; reopen it from the taskbar's tray "
+                                       "or the Start menu", self.close_pet),
                      button("✕", "Close (Esc)", self.hide_chat))
         header.insertLayout(0, titles, 1)
         inner.addLayout(header)
@@ -477,24 +545,30 @@ class Pet(QObject):
         return picture.width(), picture.height(), bytes(picture.constBits())
 
     # --- pictures ------------------------------------------------------
-    def use_picture(self, path):
+    def set_look(self):
+        config = self.control.config
+        problem = self.pet.set_look(config["pet"], config.pet()["image"])
+        self.show_tray_icon()
+        return problem
+
+    def show_pet(self):
+        problem = self.set_look()
+        self.title.setText(self.control.config.name)
+        self.settings.show_pet()
+        self.settings.note.setText(problem or "")
+
+    def add_picture(self, path):
         try:
             if not path:
                 raise ValueError("it isn't a file on this computer")
-            self.control.use_picture(path, self.settings.cutout.isChecked())
-            problem = self.pet.set_image(self.control.config["image"])
+            self.control.add_picture(path, self.settings.cutout.isChecked())
+            problem = None
         except (OSError, ValueError) as err:
             problem = f"I couldn't use that picture: {err}"
-        self.settings.note.setText(problem or "Here's the new me!")
+        self.settings.note.setText(problem or "Saved as a new pet. You can rename it above.")
         if problem and self.pages.currentIndex() == 0:
             self.show_chat()
             self.add_bubble(problem, "error")
-        self.hop()
-
-    def use_wisp(self):
-        self.control.use_wisp()
-        self.pet.set_image("")
-        self.hop()
 
     # --- animation and movement ----------------------------------------
     def tick(self):
@@ -580,9 +654,103 @@ class Pet(QObject):
     def send_or_stop(self):
         self.control.stop() if self.control.busy else self.send_entry()
 
+    # --- closing and reopening -----------------------------------------
+    def build_tray(self):
+        self.tray = None
+        self.explained = False
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self)
+        self.menu = QMenu()
+        self.menu.addAction("Show pet", self.open_pet)
+        self.menu.addAction("Settings", self.open_settings)
+        self.menu.addSeparator()
+        self.menu.addAction("Quit", self.shutdown_pet)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(
+            lambda reason: reason == QSystemTrayIcon.ActivationReason.Trigger
+            and self.toggle_pet())
+
+    def show_tray_icon(self):
+        if self.tray:
+            self.tray.setIcon(portrait(self.pet.creature, self.pet.picture))
+            self.tray.setToolTip(self.control.config.name)
+            self.tray.show()
+
+    def toggle_pet(self):
+        self.close_pet() if self.pet.isVisible() else self.open_pet()
+
+    def open_pet(self):
+        self.control.touch()
+        self.move(self.x, self.y)
+        self.pet.show()
+        self.pet.raise_()
+        self.ticker.start()
+        self.hop()
+
+    def open_settings(self):
+        self.open_pet()
+        self.show_chat()
+        if self.pages.currentIndex() == 0:
+            self.toggle_settings()
+
+    def close_pet(self):
+        """Tuck the pet into the tray, where it can be reopened."""
+        if not self.tray:
+            self.shutdown_pet()
+            return
+        self.control.discard_recording()
+        self.refresh()
+        self.chat.hide()
+        self.pet.hide()
+        self.ticker.stop()
+        if not self.explained:
+            self.explained = True
+            self.tray.showMessage(
+                f"{self.control.config.name} is resting",
+                "Click the icon by the clock to bring your pet back, or right-click it to quit.")
+
+    def on_message(self):
+        """Another copy was started, and passes on what it was asked to do."""
+        socket = self.server.nextPendingConnection()
+        socket.waitForReadyRead(1000)
+        if bytes(socket.readAll()) == b"quit":
+            self.shutdown_pet()
+        else:
+            self.open_pet()
+
+    def listen(self):
+        self.server = QLocalServer(self)
+        self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        QLocalServer.removeServer(channel())
+        self.server.newConnection.connect(self.on_message)
+        self.server.listen(channel())
+
     def shutdown_pet(self):
+        if self.tray:
+            self.tray.hide()
         self.control.close()
         QApplication.quit()
+
+
+def channel():
+    return f"wisp-desktop-pet-{getpass.getuser()}"
+
+
+def tell_running_pet(message):
+    socket = QLocalSocket()
+    socket.connectToServer(channel())
+    if socket.waitForConnected(1000):
+        socket.write(message)
+        socket.waitForBytesWritten(1000)
+        socket.disconnectFromServer()
+
+
+def portrait(creature, image):
+    pixmap = QPixmap(PET_W, PET_H)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    render(creature, image, pixmap)
+    return QIcon(pixmap)
 
 
 def smoke_test(pet, app):
@@ -596,21 +764,34 @@ def smoke_test(pet, app):
     print("keyring:", keyring.get_keyring(), "audio devices:", len(sounddevice.query_devices()))
     pet.show_chat()
     pet.toggle_settings()
+    for pet_id in BUILT_IN:
+        pet.control.config["pet"] = pet_id
+        pet.show_pet()
+        pet.pet.grab()
+    if pet.tray:
+        pet.close_pet()
+        pet.open_pet()
+    print("tray:", bool(pet.tray))
     QTimer.singleShot(1500, app.quit)
 
 
 def main(argv):
     app = QApplication(argv)
     app.setQuitOnLastWindowClosed(False)
-    icon = QPixmap(PET_W, PET_H)
-    icon.fill(Qt.GlobalColor.transparent)
-    render(Creature(), None, icon)
-    app.setWindowIcon(QIcon(icon))
+    app.setApplicationDisplayName("Wisp")
+    app.setWindowIcon(portrait(Creature(), None))
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(STATE_DIR / "wisp.lock"))
+    if "--quit" in argv:  # used by the installer, before replacing files
+        if not lock.tryLock(100):
+            tell_running_pet(b"quit")
+            lock.tryLock(5000)
+        return 0
     if not lock.tryLock(100):
-        return 0  # already running
+        tell_running_pet(b"show")  # already running, perhaps tucked away
+        return 0
     pet = Pet()
+    pet.listen()
     if "--smoke-test" in argv:
         smoke_test(pet, app)
     return app.exec()

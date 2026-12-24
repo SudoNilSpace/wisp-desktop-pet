@@ -8,11 +8,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write  # to attach Wisp.exe to releases
+  contents: write  # to attach the downloads to releases
 
 jobs:
   windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -22,20 +25,84 @@ jobs:
           cache-dependency-path: requirements-windows.txt
       - run: pip install -r requirements-windows.txt
       - run: python -m unittest discover -s tests -t .
-      - run: python build_windows.py
-      - name: Check that the exe starts
-        shell: pwsh
+
+      - name: Read the version
         run: |
-          $p = Start-Process dist/Wisp.exe -ArgumentList "--smoke-test" -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Wisp.exe hung" }
-          if ($p.ExitCode -ne 0) { throw "Wisp.exe failed: $($p.ExitCode)" }
+          $version = python -c "import wisp; print(wisp.__version__)"
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$version") {
+            throw "The tag is ${{ github.ref_name }} but wisp/__init__.py says $version"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build Wisp.exe
+        run: python build_windows.py
+      - name: Build WispSetup.exe
+        run: |
+          python build_windows.py --folder
+          if ($LASTEXITCODE) { throw "PyInstaller failed" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$env:VERSION" installer.iss
+          if ($LASTEXITCODE) { throw "Inno Setup failed" }
+
+      - name: Check both downloads
+        run: |
+          function Run($file, $arguments) {
+            $p = Start-Process $file -ArgumentList $arguments -PassThru
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "$file $arguments hung" }
+            if ($p.ExitCode) { throw "$file $arguments failed: $($p.ExitCode)" }
+          }
+          $app = "$env:LOCALAPPDATA\Programs\Wisp"
+          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Wisp.lnk"
+          Run dist\Wisp.exe "--smoke-test"
+          Run dist\WispSetup.exe "/VERYSILENT /SUPPRESSMSGBOXES"
+          if (-not (Test-Path $link)) { throw "No Start menu entry" }
+          Run "$app\Wisp.exe" "--smoke-test"
+
+          # A running pet is reopened by a second start, and closed by an update.
+          $pet = Start-Process "$app\Wisp.exe" -PassThru
+          Start-Sleep 8
+          Run "$app\Wisp.exe" ""
+          if ($pet.HasExited) { throw "The pet didn't stay open" }
+          Run dist\WispSetup.exe "/VERYSILENT /SUPPRESSMSGBOXES"
+          if (-not $pet.WaitForExit(5000)) { throw "Updating left the old pet running" }
+
+          Run "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES"
+          Start-Sleep 5
+          if (Test-Path $link) { throw "Uninstalling left the Start menu entry" }
+
       - uses: actions/upload-artifact@v7
         with:
           name: Wisp-windows
-          path: dist/Wisp.exe
-      - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
+          path: |
+            dist/Wisp.exe
+            dist/WispSetup.exe
+      - name: Publish the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/Wisp.exe --generate-notes
+        run: gh release create "${{ github.ref_name }}" dist/WispSetup.exe dist/Wisp.exe --generate-notes
+
+  # Run by hand from the Actions tab: installs the real Codex behind Wisp's back,
+  # the way it happens when the pet is already running.
+  codex:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        install:
+          - irm https://chatgpt.com/codex/install.ps1 | iex
+          - npm install -g @openai/codex
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Find Codex with the PATH from before it was installed
+        shell: pwsh
+        env:
+          CODEX_NON_INTERACTIVE: "1"
+        run: |
+          $before = $env:Path
+          ${{ matrix.install }}
+          $env:Path = $before
+          python -c "from wisp import config, providers; p = providers.ChatGPT(config.Config(), None); print(p.find()); r = p.account(); print(r); assert r == (False, 'Installed, but not signed in.')"

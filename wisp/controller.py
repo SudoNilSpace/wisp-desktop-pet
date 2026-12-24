@@ -1,12 +1,14 @@
 """What the pet does, independent of how its windows are drawn.
 
 The view supplies: post(fn), add_bubble(text, kind), set_bubble(handle, text, kind),
-clear_bubbles(), refresh(), hop(), show_chat(), chat_visible(), set_draft(text)
-and load_pixels(path).
+clear_bubbles(), refresh(), hop(), show_chat(), chat_visible(), set_draft(text),
+show_pet() and load_pixels(path).
 """
 import math
+import re
 import threading
 import time
+from pathlib import Path
 
 from . import imaging
 from .config import CONFIG_DIR, Config, Keys
@@ -37,7 +39,7 @@ class Controller:
         self.provider = kind(self.config, self.keys)
 
     def greet(self):
-        self.view.add_bubble(f"Hi, I'm {self.config['name']}! Type to me, or press Talk.", "pet")
+        self.view.add_bubble(f"Hi, I'm {self.config.name}! Type to me, or press Talk.", "pet")
 
     def new_chat(self):
         self.stop()
@@ -52,7 +54,7 @@ class Controller:
         old, self.busy = self.provider, False
         # Carry the conversation on from the last finished reply.
         self.connect()
-        for field in ("session", "history"):
+        for field in ("session", "history", "told"):
             if hasattr(old, field):
                 setattr(self.provider, field, getattr(old, field))
         old.cancel()
@@ -154,6 +156,11 @@ class Controller:
         threading.Thread(target=work, daemon=True).start()
         self.view.refresh()
 
+    def discard_recording(self):
+        if self.voice.recording:
+            self.record_timer.cancel()
+            self.voice.discard()
+
     # --- state ---------------------------------------------------------
     def touch(self):
         self.last_active = time.monotonic()
@@ -189,8 +196,20 @@ class Controller:
 
     def rename(self, name):
         if name.strip():
-            self.config["name"] = name.strip()
+            self.config.change_pet(name=name.strip())
             self.config.save()
+
+    def set_personality(self, text):
+        """Blank goes back to the pet's own personality."""
+        if text.strip():
+            self.config.change_pet(personality=text.strip())
+        else:
+            self.config.reset_personality()
+        self.config.save()
+
+    def choose_command(self, path):
+        self.config["commands"][self.provider.command] = path
+        self.config.save()
 
     def background(self, work, on_done):
         """Run work() on a thread, then on_done(result, error) on the UI thread."""
@@ -233,19 +252,38 @@ class Controller:
             return (*provider.account(), [])
         self.background(work, on_done)
 
-    def use_picture(self, path, remove_background):
-        """Turn any picture into the pet. Raises OSError or ValueError."""
+    def choose_pet(self, pet_id):
+        if pet_id != self.config["pet"]:
+            self.config["pet"] = pet_id
+            self.switched()
+
+    def switched(self):
+        """A different pet is a different character, so it starts a new chat."""
+        self.config.save()
+        self.view.show_pet()
+        self.new_chat()
+        self.view.hop()
+
+    def add_picture(self, path, remove_background):
+        """Save any picture as a new pet. Raises OSError or ValueError."""
         width, height, pixels = self.view.load_pixels(path)
         width, height, pixels = imaging.prepare(width, height, pixels, remove_background)
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        target = CONFIG_DIR / "pet.png"
-        target.write_bytes(imaging.png(width, height, pixels))
-        self.config["image"] = str(target)
-        self.config.save()
+        words = " ".join(re.split(r"[\s_-]+", Path(path).stem)).strip()[:24]
+        pet_id = self.config.add_pet(words[:1].upper() + words[1:] or "My pet", "")
+        target = CONFIG_DIR / "pets" / f"{pet_id}.png"
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(imaging.png(width, height, pixels))
+        except OSError:
+            del self.config["pets"][pet_id]
+            raise
+        self.config["pets"][pet_id]["image"] = str(target)
+        self.config["pet"] = pet_id
+        self.switched()
 
-    def use_wisp(self):
-        self.config["image"] = ""
-        self.config.save()
+    def remove_pet(self):
+        self.config.remove_pet(self.config["pet"])
+        self.switched()
 
 
 class Follower:

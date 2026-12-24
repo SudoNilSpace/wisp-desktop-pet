@@ -1,6 +1,7 @@
 """Settings file and API key storage."""
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -21,21 +22,37 @@ DEFAULT_MODELS = {
     "deepseek": "deepseek-flash",
 }
 DEFAULTS = {
-    "name": "Wisp",
     "provider": "claude",
     "models": DEFAULT_MODELS,
-    "image": "",  # path to your own picture, used instead of Wisp
+    "commands": {},  # where to find "claude" or "codex", if not found automatically
+    "pet": "wisp",
+    "pets": {},  # your own pets, and changes to the built-in ones
     "drag_lag": 0.03,  # seconds the pet trails the cursor; 0 sticks to it
     "tools": "WebSearch,WebFetch",  # Claude only
     "whisper_model": "base.en" if WINDOWS else "small.en",
-    "personality": (
-        "You are {name}, a small cheerful creature living on the user's desktop, "
-        "powered by {ai}. Be warm and genuinely useful. Your replies appear in a "
-        "small speech panel, so keep them short unless asked for detail, and write "
-        "plain text without markdown. Messages may be voice transcripts, so allow "
-        "for misheard words."
-    ),
 }
+BUILT_IN = {
+    "wisp": {"name": "Wisp", "personality":
+             "Cheerful, warm and curious, with a soft spot for small wonders."},
+    "moss": {"name": "Moss", "personality":
+             "A calm, patient old stone. Unhurried and kind, with dry humour and the "
+             "occasional bit of garden wisdom."},
+    "luma": {"name": "Luma", "personality":
+             "A dreamy jellyfish. Gentle, imaginative and soothing, fond of the sea and "
+             "the night sky."},
+    "bramble": {"name": "Bramble", "personality":
+                "A plucky hedgehog. Energetic, playful and a little cheeky, always ready "
+                "to cheer you on."},
+}
+INSTRUCTIONS = (
+    "You are {name}, a small creature living on the user's desktop, powered by {ai}.\n\n"
+    "Your personality: {personality}\n\n"
+    "Be genuinely useful. Your replies appear in a small speech panel, so keep them short "
+    "unless asked for detail, and write plain text without markdown. Messages may be voice "
+    "transcripts, so allow for misheard words."
+)
+# Version 1.0 kept everything in one personality text, which started like this.
+OLD_PERSONALITY = "You are {name}, a small cheerful creature living on the user's desktop, "
 
 
 class Config(dict):
@@ -51,15 +68,30 @@ class Config(dict):
         except (OSError, ValueError) as err:
             self.problem = f"I couldn't read config.json, so I'm using the defaults. {err}"
             return
-        models = saved.pop("models", None)
-        if isinstance(models, dict):
-            self["models"].update(models)
+        for field in ("models", "commands", "pets"):
+            value = saved.pop(field, None)
+            if isinstance(value, dict):
+                self[field].update(value)
         # Files from before other AIs were supported.
         if "model" in saved:
             self["models"]["claude"] = saved.pop("model")
-        if saved.get("personality") == DEFAULTS["personality"].replace("{ai}", "Claude"):
-            del saved["personality"]
+        old = {field: saved.pop(field, "") for field in ("name", "image", "personality")}
         self.update(saved)
+        self.upgrade_pet(old)
+        if self["pet"] not in self.pet_ids():
+            self["pet"] = "wisp"
+
+    def upgrade_pet(self, old):
+        """Turn version 1.0's single pet into an entry in the pet list."""
+        if old["personality"].startswith(OLD_PERSONALITY):
+            old["personality"] = ""
+        if old["name"] == "Wisp" and not old["image"]:
+            old["name"] = ""
+        if not any(old.values()):
+            return
+        if old["image"]:
+            self["pet"] = self.add_pet(old["name"] or "My pet", old["image"])
+        self.change_pet(**{k: v for k, v in old.items() if v})
 
     def save(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -71,8 +103,48 @@ class Config(dict):
         temp.write_text(json.dumps(self, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(temp, CONFIG_FILE)
 
+    # --- pets ----------------------------------------------------------
+    def pet_ids(self):
+        return [*BUILT_IN, *(i for i in self["pets"] if i not in BUILT_IN)]
+
+    def pet(self, pet_id=None):
+        """Everything about a pet: name, personality and image ("" if built in)."""
+        pet_id = pet_id or self["pet"]
+        blank = {"name": "Pet", "personality": BUILT_IN["wisp"]["personality"], "image": ""}
+        return {**blank, **BUILT_IN.get(pet_id, {}), **self["pets"].get(pet_id, {})}
+
+    @property
+    def name(self):
+        return self.pet()["name"]
+
+    def add_pet(self, name, image):
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24] or "pet"
+        pet_id, number = base, 2
+        while pet_id in self.pet_ids():
+            pet_id, number = f"{base}-{number}", number + 1
+        self["pets"][pet_id] = {"name": name, "image": image}
+        return pet_id
+
+    def change_pet(self, **changes):
+        self["pets"].setdefault(self["pet"], {}).update(changes)
+
+    def reset_personality(self):
+        self["pets"].get(self["pet"], {}).pop("personality", None)
+
+    def remove_pet(self, pet_id):
+        """Forget one of the user's own pets, and the copy of its picture we made."""
+        if pet_id in BUILT_IN:
+            return
+        image = self["pets"].pop(pet_id)["image"]
+        if Path(image).parent == CONFIG_DIR / "pets":
+            Path(image).unlink(missing_ok=True)
+        if self["pet"] == pet_id:
+            self["pet"] = "wisp"
+
     def instructions(self, ai):
-        return self["personality"].replace("{name}", self["name"]).replace("{ai}", ai)
+        pet = self.pet()
+        return (INSTRUCTIONS.replace("{personality}", pet["personality"])
+                .replace("{name}", pet["name"]).replace("{ai}", ai))
 
 
 def load_position():

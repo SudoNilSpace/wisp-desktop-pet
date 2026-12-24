@@ -78,11 +78,15 @@ class PipeWireVoice:
             return reply["text"]
         return finish
 
+    def discard(self):
+        recorder, self.recorder = self.recorder, None
+        recorder.send_signal(signal.SIGINT)
+        recorder.wait()
+        Path(self.path).unlink(missing_ok=True)
+
     def close(self):
         if self.recorder:
-            self.recorder.send_signal(signal.SIGINT)
-            self.recorder.wait()
-            Path(self.path).unlink(missing_ok=True)
+            self.discard()
         if self.worker:
             self.worker.terminate()
 
@@ -141,6 +145,11 @@ class LocalVoice:
             return " ".join(s.text.strip() for s in segments).strip()
         return finish
 
+    def discard(self):
+        stream, self.stream = self.stream, None
+        stream.abort()
+        stream.close()
+
     def close(self):
         if self.stream:
-            self.stream.abort()
+            self.discard()

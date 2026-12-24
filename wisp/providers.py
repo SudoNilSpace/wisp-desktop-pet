@@ -15,6 +15,31 @@ class ProviderError(Exception):
     """A problem worth showing to the user as is."""
 
 
+def search_path():
+    """PATH, plus what installers have added to it since the pet started."""
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    folders.append(str(Path.home() / ".local" / "bin"))
+    if sys.platform == "win32":
+        import winreg
+        for root, name in (
+                (winreg.HKEY_CURRENT_USER, "Environment"),
+                (winreg.HKEY_LOCAL_MACHINE,
+                 r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+            for value in ("Path", "CODEX_INSTALL_DIR"):
+                try:
+                    with winreg.OpenKey(root, name) as key:
+                        text = winreg.QueryValueEx(key, value)[0]
+                except OSError:
+                    continue
+                folders += winreg.ExpandEnvironmentStrings(text).split(os.pathsep)
+        local, roaming = os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA")
+        if local:
+            folders += [local + r"\Programs\OpenAI\Codex\bin", local + r"\Microsoft\WinGet\Links"]
+        if roaming:
+            folders.append(roaming + r"\npm")
+    return os.pathsep.join(dict.fromkeys(f for f in folders if f))
+
+
 def popen(cmd, **kwargs):
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -49,7 +74,7 @@ class Provider:
 
 class CliProvider(Provider):
     """An AI reached through its own command, using that command's login."""
-    command = ""
+    command = hint = ""
     login = status = ()
 
     def __init__(self, config, keys):
@@ -57,37 +82,46 @@ class CliProvider(Provider):
         self.session = None
         self.proc = None
 
-    @classmethod
-    def find(cls):
-        found = shutil.which(cls.command)
-        if found:
-            return found
-        name = cls.command + (".exe" if sys.platform == "win32" else "")
-        path = Path.home() / ".local" / "bin" / name
-        return str(path) if path.exists() else None
+    def find(self):
+        chosen = self.config["commands"].get(self.command)
+        if chosen and os.path.isfile(chosen):
+            return chosen
+        return shutil.which(self.command, path=search_path())
 
     @staticmethod
     def environment():
-        return {k: v for k, v in os.environ.items()
-                if k != "CLAUDECODE" and not k.startswith("CLAUDE_CODE_")}
+        env = {k: v for k, v in os.environ.items()
+               if k != "CLAUDECODE" and not k.startswith("CLAUDE_CODE_")}
+        # npm's codex needs to find node, which may be just as newly installed.
+        env["PATH"] = search_path()
+        return env
 
     def account(self):
         """(ready, message) for the settings page."""
         exe = self.find()
         if not exe:
-            return False, f"The {self.command} command isn't installed yet."
+            return False, f"I can't find the {self.command} command. {self.hint}"
         try:
             proc = popen([exe, *self.status], env=self.environment())
-            proc.communicate(timeout=20)
-        except (OSError, subprocess.TimeoutExpired) as err:
-            return False, f"Couldn't check the login: {err}"
-        return (True, "Signed in.") if proc.returncode == 0 else (False, "Not signed in.")
+        except OSError as err:
+            return False, f"Couldn't run {exe}: {err}"
+        try:
+            output, _ = proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return False, f"{exe} didn't answer. Is it the command-line version?"
+        if proc.returncode == 0:
+            return True, "Signed in."
+        plain = output.lower().replace(" ", "")
+        if "notloggedin" in plain or '"loggedin":false' in plain:
+            return False, "Installed, but not signed in."
+        return False, f"{self.command} had a problem: {output.strip()[-200:]}"
 
     def sign_in(self):
         """Run the command's own browser login."""
         exe = self.find()
         if not exe:
-            raise ProviderError(f"Install the {self.command} command first.")
+            raise ProviderError(f"I can't find the {self.command} command.")
         proc = popen([exe, *self.login], env=self.environment())
         try:
             output, _ = proc.communicate(timeout=300)
@@ -101,7 +135,7 @@ class CliProvider(Provider):
         """Yield each JSON event the command prints."""
         exe = self.find()
         if not exe:
-            raise ProviderError(f"The {self.command} command isn't installed. "
+            raise ProviderError(f"I can't find the {self.command} command. "
                                 "Open Settings to fix that.")
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         try:
@@ -139,6 +173,7 @@ class CliProvider(Provider):
 class Claude(CliProvider):
     id, label, ai = "claude", "Claude account", "Claude"
     command, link = "claude", "https://code.claude.com/docs/en/setup"
+    hint = "Install Claude Code to use this."
     login, status = ("auth", "login"), ("auth", "status")
 
     def ask(self, prompt, on_text):
@@ -178,11 +213,16 @@ class Claude(CliProvider):
 class ChatGPT(CliProvider):
     """A ChatGPT plan, through OpenAI's Codex command."""
     id, label, ai = "chatgpt", "ChatGPT account", "ChatGPT"
-    command, link = "codex", "https://developers.openai.com/codex/cli"
+    command, link = "codex", "https://github.com/openai/codex#quickstart"
+    hint = "Install the Codex command line (the Codex desktop app is separate)."
     login, status = ("login",), ("login", "status")
     # Codex is a coding agent; the pet only needs it to chat and search.
     disabled = ("shell_tool", "apps", "browser_use", "computer_use", "multi_agent",
                 "image_generation", "unified_exec", "view_image", "plugins", "hooks")
+
+    def __init__(self, config, keys):
+        super().__init__(config, keys)
+        self.told = None  # instructions this conversation has been given
 
     def ask(self, prompt, on_text):
         cmd = ["exec", "--json", "--skip-git-repo-check", "--ignore-user-config",
@@ -193,8 +233,10 @@ class ChatGPT(CliProvider):
             cmd += ["--model", self.model]
         if self.session:
             cmd += ["resume", self.session]
-        else:
-            prompt = f"{self.config.instructions(self.ai)}\n\nFirst message:\n{prompt}"
+        # Codex has no system prompt option, so say it once, and again if it changes.
+        instructions = self.config.instructions(self.ai)
+        if instructions != self.told:
+            prompt = f"{instructions}\n\nThe user's message:\n{prompt}"
         parts, session, error, finished = [], None, None, False
         for event in self.run(cmd + ["-"], prompt):
             kind = event.get("type")
@@ -214,6 +256,7 @@ class ChatGPT(CliProvider):
         if not finished:
             raise ProviderError(error or self.noise)
         self.session = session or self.session
+        self.told = instructions
         return "\n".join(parts).strip()
 
 

@@ -1,4 +1,8 @@
-"""Builds dist/Wisp.exe. Run on Windows after: pip install -r requirements-windows.txt"""
+"""Builds the Windows downloads. First: pip install -r requirements-windows.txt
+
+python build_windows.py            dist/Wisp.exe, one file that needs no installing
+python build_windows.py --folder   dist/app/Wisp, which installer.iss packages
+"""
 import sys
 from pathlib import Path
 
@@ -25,13 +29,15 @@ if __name__ == "__main__":
     build = Path("build")
     build.mkdir(exist_ok=True)
     make_icon(build / "wisp.ico")
+    layout = ["--onefile"]
+    if "--folder" in sys.argv:
+        layout = ["--onedir", "--distpath", "dist/app", "--workpath", "build/folder"]
     PyInstaller.__main__.run([
-        "pet.py", "--name", "Wisp", "--onefile", "--windowed", "--noconfirm",
+        "pet.py", "--name", "Wisp", *layout, "--windowed", "--noconfirm",
         "--icon", str((build / "wisp.ico").resolve()),
         "--specpath", "build",
         "--hidden-import", "wisp.desktop",
         "--exclude-module", "wisp.linux", "--exclude-module", "gi",
         "--collect-data", "faster_whisper",
         "--collect-submodules", "keyring.backends",
-        *sys.argv[1:],
     ])

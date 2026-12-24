@@ -15,7 +15,7 @@ from gi.repository import (Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk,  # noq
                            Pango)
 from gi.repository import Gtk4LayerShell as Layer  # noqa: E402
 
-from .config import load_position, save_position  # noqa: E402
+from .config import BUILT_IN, load_position, save_position  # noqa: E402
 from .controller import Controller, Follower  # noqa: E402
 from .creature import PET_H, PET_W, Creature  # noqa: E402
 from .imaging import MAX_SIZE  # noqa: E402
@@ -38,6 +38,10 @@ window.wisp { background: transparent; }
 .panel entry { background: #1c1c1c; color: #ececec; border-radius: 2px;
   border: 1px solid #2e2e2e; outline: none; box-shadow: none;
   caret-color: #ff8a3d; }
+.panel textview, .panel textview text { background: #1c1c1c; color: #ececec;
+  caret-color: #ff8a3d; }
+.panel .editor { border: 1px solid #2e2e2e; border-radius: 2px; }
+.panel .editor:focus-within { border-color: #f07f35; }
 .panel entry:focus-within { border-color: #f07f35; }
 .panel button { background: #212121; background-image: none; color: #ececec;
   border: none; box-shadow: none; border-radius: 2px; padding: 4px 10px; }
@@ -121,8 +125,9 @@ class PetWidget(Gtk.Widget):
         self.creature = Creature()
         self.texture = None
 
-    def set_image(self, path):
-        """Show a picture ("" for Wisp). Returns a problem to report, or None."""
+    def set_look(self, name, path):
+        """Show a built-in pet, or a picture. Returns a problem to report, or None."""
+        self.creature.look_name = name
         self.texture = self.creature.image_size = None
         if path:
             try:
@@ -167,6 +172,7 @@ class Settings(Gtk.Box):
         self.app, self.control = app, app.control
         self.loading = False
         self.ids = list(PROVIDERS)
+        self.pet_names = None
 
         self.heading("Talk to")
         self.provider = Gtk.DropDown.new_from_strings([p.label for p in PROVIDERS.values()])
@@ -187,9 +193,14 @@ class Settings(Gtk.Box):
         account.append(self.account)
         self.sign_in = button("Sign in", "Opens your browser", self.on_sign_in)
         account.append(self.sign_in)
-        self.link = button("", "Opens your browser", self.open_link)
-        account.append(self.link)
         self.append(account)
+        self.finding = Gtk.Box(spacing=6)
+        self.link = button("", "Opens your browser", self.open_link)
+        self.locate = button("Find it…", "Show me where the command is", self.find_command)
+        self.recheck = button("Check again", "Look for it again", self.load)
+        for widget in (self.link, self.locate, self.recheck):
+            self.finding.append(widget)
+        self.append(self.finding)
 
         models = Gtk.Box(spacing=6)
         self.model = Gtk.Entry(hexpand=True, placeholder_text="Default model")
@@ -202,15 +213,32 @@ class Settings(Gtk.Box):
         self.append(models)
 
         self.heading("Pet")
+        pets = Gtk.Box(spacing=6)
+        self.pet = Gtk.DropDown(hexpand=True)
+        self.pet.connect("notify::selected", self.on_pet)
+        pets.append(self.pet)
+        self.remove_button = button("Delete", "Delete this pet", self.remove_pet)
+        pets.append(self.remove_button)
+        self.append(pets)
         self.name = Gtk.Entry(placeholder_text="Name")
         self.name.connect("changed", self.on_name)
         self.append(self.name)
-        pictures = Gtk.Box(spacing=6)
-        choose = button("Choose picture…", "Or drop a picture on the pet", self.choose)
-        choose.set_hexpand(True)
-        pictures.append(choose)
-        pictures.append(button("Use Wisp", "Go back to the built-in pet", app.use_wisp))
-        self.append(pictures)
+
+        self.heading("Personality")
+        self.personality = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False,
+                                        top_margin=6, bottom_margin=6,
+                                        left_margin=6, right_margin=6)
+        editor = Gtk.ScrolledWindow(child=self.personality, min_content_height=90)
+        editor.add_css_class("editor")
+        self.append(editor)
+        save = Gtk.Box(spacing=6)
+        save.append(button("Save personality", "Used from the next message on",
+                           self.save_personality))
+        save.append(button("Reset", "Go back to the original", self.reset_personality))
+        self.append(save)
+
+        self.heading("Make a pet")
+        self.append(button("New pet from picture…", "Or drop a picture on the pet", self.choose))
         self.cutout = Gtk.CheckButton(label="Remove plain background", active=True)
         self.append(self.cutout)
         self.note = Gtk.Label(xalign=0, wrap=True, max_width_chars=36)
@@ -229,13 +257,15 @@ class Settings(Gtk.Box):
         self.loading = True
         self.provider.set_selected(self.ids.index(provider.id))
         self.model.set_text(provider.model)
-        self.name.set_text(control.config["name"])
         self.key.set_text("")
         self.note.set_label("")
+        self.show_pet()
         self.key_row.set_visible(provider.uses_key)
         self.sign_in.set_visible(False)
-        self.link.set_label("Get a key" if provider.uses_key else "Install")
-        self.link.set_visible(provider.uses_key)
+        self.link.set_label("Get a key" if provider.uses_key else "How to install")
+        self.finding.set_visible(provider.uses_key)
+        self.locate.set_visible(not provider.uses_key)
+        self.recheck.set_visible(not provider.uses_key)
         self.show_models([])
         self.loading = False
         self.account.set_label("Checking…")
@@ -251,11 +281,60 @@ class Settings(Gtk.Box):
                 installed = provider.find() is not None
                 self.sign_in.set_visible(installed and not ready)
                 self.sign_in.set_sensitive(True)
+                self.finding.set_visible(not ready)
                 self.link.set_visible(not installed)
             elif ready:
                 self.key.set_text("")
             self.show_models(models)
         return show
+
+    def show_pet(self):
+        config = self.control.config
+        loading, self.loading = self.loading, True
+        self.pet_ids = config.pet_ids()
+        names = [config.pet(i)["name"] for i in self.pet_ids]
+        if names != self.pet_names:
+            self.pet_names = names
+            self.pet.set_model(Gtk.StringList.new(names))
+        self.pet.set_selected(self.pet_ids.index(config["pet"]))
+        self.remove_button.set_visible(config["pet"] not in BUILT_IN)
+        self.name.set_text(config.name)
+        self.personality.get_buffer().set_text(config.pet()["personality"])
+        self.loading = loading
+
+    def on_pet(self, *_):
+        index = self.pet.get_selected()
+        if not self.loading and index < len(self.pet_ids):
+            # Later, because this rebuilds the list that is still handling the click.
+            pet_id = self.pet_ids[index]
+            GLib.idle_add(lambda: self.control.choose_pet(pet_id) and False)
+
+    def remove_pet(self):
+        if self.remove_button.get_label() == "Delete":
+            self.remove_button.set_label("Really?")
+            GLib.timeout_add_seconds(
+                3, lambda: self.remove_button.set_label("Delete") and False)
+        else:
+            self.remove_button.set_label("Delete")
+            self.control.remove_pet()
+
+    def save_personality(self):
+        buffer = self.personality.get_buffer()
+        self.control.set_personality(
+            buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False))
+        self.show_pet()
+        self.note.set_label(f"Saved. {self.control.config.name} will use it from now on.")
+
+    def reset_personality(self):
+        self.control.set_personality("")
+        self.show_pet()
+        self.note.set_label("Back to the original personality.")
+
+    def find_command(self):
+        def chosen(path):
+            self.control.choose_command(path)
+            self.load()
+        self.open_file(f"Find the {self.control.provider.command} command", None, chosen)
 
     def show_models(self, models):
         loading, self.loading = self.loading, True
@@ -295,21 +374,26 @@ class Settings(Gtk.Box):
     def on_name(self, *_):
         if not self.loading:
             self.control.rename(self.name.get_text())
-            self.app.title.set_label(self.control.config["name"])
+            self.app.title.set_label(self.control.config.name)
 
     def choose(self):
         images = Gtk.FileFilter(name="Pictures")
         images.add_mime_type("image/*")
-        filters = Gio.ListStore.new(Gtk.FileFilter)
-        filters.append(images)
-        dialog = Gtk.FileDialog(title="Choose a picture for your pet", filters=filters)
+        self.open_file("Choose a picture for your pet", images, self.app.add_picture)
+
+    def open_file(self, title, kind, use):
+        dialog = Gtk.FileDialog(title=title)
+        if kind:
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            filters.append(kind)
+            dialog.set_filters(filters)
 
         def chosen(source, result):
             try:
                 file = source.open_finish(result)
             except GLib.Error:
                 return  # cancelled
-            self.app.use_picture(file.get_path())
+            use(file.get_path())
         dialog.open(None, None, chosen)
 
 
@@ -380,7 +464,7 @@ class Pet(Gtk.Application):
         self.build_chat()
         self.move(*(load_position() or (geo.width - PET_W - 40, geo.height - PET_H - 60)))
         self.win.present()
-        problems = [p for p in (config.problem, self.pet.set_image(config["image"])) if p]
+        problems = [p for p in (config.problem, self.set_look()) if p]
         for problem in problems:
             self.add_bubble(problem, "error")
         if problems:
@@ -398,7 +482,7 @@ class Pet(Gtk.Application):
 
         header = Gtk.Box(spacing=6)
         titles = column(0, hexpand=True)
-        self.title = Gtk.Label(label=self.control.config["name"], xalign=0,
+        self.title = Gtk.Label(label=self.control.config.name, xalign=0,
                                ellipsize=Pango.EllipsizeMode.END)
         self.title.add_css_class("title")
         self.status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
@@ -510,29 +594,33 @@ class Pet(Gtk.Application):
             data[y * stride:y * stride + width * 4] for y in range(height))
 
     # --- pictures ------------------------------------------------------
-    def use_picture(self, path):
+    def set_look(self):
+        config = self.control.config
+        return self.pet.set_look(config["pet"], config.pet()["image"])
+
+    def show_pet(self):
+        problem = self.set_look()
+        self.title.set_label(self.control.config.name)
+        self.settings.show_pet()
+        self.settings.note.set_label(problem or "")
+
+    def add_picture(self, path):
         try:
             if not path:
                 raise ValueError("it isn't a file on this computer")
-            self.control.use_picture(path, self.settings.cutout.get_active())
-            problem = self.pet.set_image(self.control.config["image"])
+            self.control.add_picture(path, self.settings.cutout.get_active())
+            problem = None
         except (OSError, ValueError) as err:
             problem = f"I couldn't use that picture: {err}"
-        self.settings.note.set_label(problem or "Here's the new me!")
+        self.settings.note.set_label(problem or "Saved as a new pet. You can rename it above.")
         if problem and self.pages.get_visible_child_name() != "settings":
             self.show_chat()
             self.add_bubble(problem, "error")
-        self.hop()
-
-    def use_wisp(self):
-        self.control.use_wisp()
-        self.pet.set_image("")
-        self.hop()
 
     def on_drop(self, _target, value, *_):
         files = value.get_files()
         if files:
-            self.use_picture(files[0].get_path())
+            self.add_picture(files[0].get_path())
         return bool(files)
 
     # --- animation and movement ----------------------------------------

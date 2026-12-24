@@ -7,8 +7,11 @@ This is an unofficial project. It isn't made or endorsed by Anthropic, OpenAI or
 
 ## Install
 
-**Windows:** download `Wisp.exe` from the Releases page and run it. The file isn't
-code-signed, so Windows may show a SmartScreen warning.
+**Windows:** download `WispSetup.exe` from the
+[Releases page](https://github.com/SudoNilSpace/wisp-desktop-pet/releases/latest) and run
+it. Wisp is then in the Start menu, where you can also pin it to the taskbar. `Wisp.exe`
+is the same app as a single file that needs no installing. Neither is code-signed, so
+Windows may show a SmartScreen warning.
 
 **Linux:** needs Wayland with layer-shell support (Hyprland, Sway, KDE Plasma), GTK 4,
 gtk4-layer-shell, PyGObject, libsecret, PipeWire and
@@ -26,12 +29,22 @@ claude-pet
 | --- | --- |
 | Click | Open or close the chat |
 | Right-click | Start talking; right-click again to send |
-| Middle-click | Close the pet |
+| Middle-click | Close the pet (on Windows it goes to the tray, by the clock) |
 | Drag | Move it |
-| Drop a picture on it | Turn that picture into your pet |
+| Drop a picture on it | Save that picture as a new pet |
 
 On Linux, `claude-pet --toggle`, `--talk`, `--ask "text"`, `--summon` (show or close)
 and `--quit` can be bound to shortcuts.
+
+On Windows, bring a closed pet back from the tray icon, the Start menu or the taskbar.
+To stop it completely, right-click the tray icon and choose Quit.
+
+## Pets
+
+Wisp, Moss, Luma and Bramble are built in, and you can add as many of your own as you
+like. Click the gear in the chat to switch between them, rename them, edit their
+personality or make a new one from a picture. Each pet keeps its own name and
+personality, and switching starts a new conversation.
 
 ## Choose an AI
 
@@ -40,9 +53,12 @@ Click the gear in the chat, then pick one under **Talk to**:
 | Option | What you need |
 | --- | --- |
 | Claude account | [Claude Code](https://code.claude.com/docs/en/setup), signed in |
-| ChatGPT account | [Codex CLI](https://developers.openai.com/codex/cli), signed in with ChatGPT |
+| ChatGPT account | [Codex CLI](https://github.com/openai/codex#quickstart), signed in with ChatGPT |
 | OpenAI API key | A key from [platform.openai.com](https://platform.openai.com/api-keys) |
 | DeepSeek API key | A key from [platform.deepseek.com](https://platform.deepseek.com/api_keys) |
+
+If Wisp can't find Claude Code or Codex after you install it, press **Check again**, or
+**Find it…** to point to the file yourself.
 
 API keys are billed by their provider, separately from any subscription.
 
@@ -56,7 +72,7 @@ API keys are billed by their provider, separately from any subscription.
 ## Settings file
 
 `~/.config/claude-pet/config.json` on Linux, `%APPDATA%\Wisp\config.json` on Windows.
-It also holds `personality`, `drag_lag` and `whisper_model`. Restart after editing it.
+It also holds `drag_lag` and `whisper_model`. Restart after editing it.
 
 ## Development
 
@@ -69,10 +85,12 @@ python -m unittest discover -s tests -t .
 
 ```powershell
 pip install -r requirements-windows.txt
-python build_windows.py
+python build_windows.py            # dist\Wisp.exe
+python build_windows.py --folder   # then run Inno Setup on installer.iss
 ```
 
-Pushing a tag such as `v1.0.0` builds `Wisp.exe` and publishes it as a release.
+To release, set the version in `wisp/__init__.py` and push a matching tag, such as
+`v1.1.0`. GitHub builds both downloads, tests them and publishes the release.
 
 ## License
 
