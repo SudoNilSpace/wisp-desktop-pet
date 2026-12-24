@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget,
                                QSystemTrayIcon, QVBoxLayout, QWidget)
 
+from . import updates
 from .config import BUILT_IN, STATE_DIR, WINDOWS, load_position, save_position
 from .controller import Controller, Follower
 from .creature import PET_H, PET_W, Creature
@@ -19,6 +20,8 @@ from .imaging import MAX_SIZE
 from .providers import PROVIDERS
 
 CHAT_W, CHAT_H = 380, 470
+RESTING = STATE_DIR / "resting"
+LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama"}
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 STYLE = """
@@ -200,6 +203,11 @@ class Settings(QWidget):
         self.key.returnPressed.connect(self.save_key)
         self.save = button("Save", "Check and save this key", self.save_key)
         layout.addLayout(row(self.key, self.save))
+        self.address = QLineEdit(placeholderText="Address (blank to search)")
+        self.address.returnPressed.connect(self.connect_local)
+        self.connect_button = button("Connect", "Works with Ollama, LM Studio and similar",
+                                     self.connect_local)
+        layout.addLayout(row(self.address, self.connect_button))
         self.account = text()
         self.sign_in = button("Sign in", "Opens your browser", self.on_sign_in)
         self.link = button("", "Opens your browser", self.open_link)
@@ -248,7 +256,18 @@ class Settings(QWidget):
             layout.addWidget(autostart)
         self.note = text()
         layout.addWidget(self.note)
+
+        layout.addWidget(text("Updates", "title"))
+        self.version = text()
+        layout.addWidget(self.version)
+        self.update_button = button("Check for updates", "", self.on_update)
+        layout.addWidget(self.update_button)
+        auto = QCheckBox("Update automatically while I'm away")
+        auto.setChecked(self.control.config["auto_update"])
+        auto.toggled.connect(self.control.set_auto_update)
+        layout.addWidget(auto)
         layout.addStretch()
+        self.show_update()
 
     def load(self):
         """Show the current settings and check the login."""
@@ -258,11 +277,14 @@ class Settings(QWidget):
         self.key.clear()
         self.note.clear()
         self.show_pet()
-        self.key.setVisible(provider.uses_key)
-        self.save.setVisible(provider.uses_key)
+        self.address.setText(self.control.config["local_address"])
+        for widget in (self.key, self.save):
+            widget.setVisible(provider.kind == "key")
+        for widget in (self.address, self.connect_button):
+            widget.setVisible(provider.kind == "local")
         self.sign_in.hide()
-        self.link.setText("Get a key" if provider.uses_key else "How to install")
-        self.link.setVisible(provider.uses_key)
+        self.link.setText(LINKS[provider.kind])
+        self.link.setVisible(provider.kind == "key")
         self.locate.hide()
         self.recheck.hide()
         self.account.setText("Checking…")
@@ -274,7 +296,11 @@ class Settings(QWidget):
                 return  # another AI was picked meanwhile
             ready, message, models = result or (False, error, [])
             self.account.setText(message)
-            if not provider.uses_key:
+            if provider.kind == "local":
+                self.link.setVisible(not ready)
+                if ready:
+                    self.address.setText(provider.address)
+            elif provider.kind == "command":
                 installed = provider.find() is not None
                 self.sign_in.setVisible(installed and not ready)
                 self.sign_in.setEnabled(True)
@@ -336,6 +362,20 @@ class Settings(QWidget):
         if key:
             self.account.setText("Checking the key…")
             self.control.save_key(key, self.on_account(self.control.provider))
+
+    def connect_local(self):
+        self.account.setText("Looking…")
+        self.control.connect_local(self.address.text(), self.on_account(self.control.provider))
+
+    def show_update(self):
+        control = self.control
+        self.version.setText(control.update_note)
+        self.update_button.setText(f"Update to {control.update['version']}" if control.update
+                                   else "Check for updates")
+        self.update_button.setEnabled(not control.updating)
+
+    def on_update(self):
+        self.control.install_update() if self.control.update else self.control.check_updates()
 
     def on_sign_in(self):
         self.sign_in.setEnabled(False)
@@ -413,6 +453,13 @@ class Pet(QObject):
         self.follow_timer = QTimer(self, interval=8)
         self.follow_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.follow_timer.timeout.connect(self.follow)
+        # An update while the pet was tucked away shouldn't bring it back out.
+        if RESTING.exists():
+            RESTING.unlink()
+            if self.tray:
+                self.explained = True
+                self.close_pet()
+        self.control.watch_for_updates()
 
     def build_chat(self):
         self.chat = Overlay(CHAT_W, CHAT_H)
@@ -504,6 +551,15 @@ class Pet(QObject):
 
     def set_draft(self, value):
         self.entry.setText(value)
+
+    def show_update(self):
+        self.settings.show_update()
+
+    def announce(self, value):
+        self.add_bubble(value, "pet")
+        self.hop()
+        if self.tray:
+            self.tray.showMessage(self.control.config.name, value)
 
     def hop(self):
         self.pet.creature.hop()
@@ -727,6 +783,8 @@ class Pet(QObject):
         self.server.listen(channel())
 
     def shutdown_pet(self):
+        if self.control.after_close and not self.pet.isVisible():
+            RESTING.touch()
         if self.tray:
             self.tray.hide()
         self.control.close()
@@ -787,11 +845,26 @@ def main(argv):
             tell_running_pet(b"quit")
             lock.tryLock(5000)
         return 0
-    if not lock.tryLock(100):
+    if "--update" in argv:  # update without opening the pet first
+        try:
+            release = updates.check()
+            if release:
+                updates.install(release)()
+        except updates.UpdateError as err:
+            print(err)
+            return 1
+        return 0
+    # After an update, the previous version may still be closing.
+    if not lock.tryLock(15000 if "--updated" in argv else 100):
         tell_running_pet(b"show")  # already running, perhaps tucked away
         return 0
+    updates.tidy()
     pet = Pet()
     pet.listen()
     if "--smoke-test" in argv:
         smoke_test(pet, app)
-    return app.exec()
+    code = app.exec()
+    if pet.control.after_close:
+        lock.unlock()
+        pet.control.after_close()
+    return code

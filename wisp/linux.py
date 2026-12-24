@@ -21,6 +21,8 @@ from .creature import PET_H, PET_W, Creature  # noqa: E402
 from .imaging import MAX_SIZE  # noqa: E402
 from .providers import PROVIDERS  # noqa: E402
 
+LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama"}
+
 CHAT_W, CHAT_H = 360, 440
 ACTIONS = ("--toggle", "--talk", "--ask", "--summon", "--quit")
 
@@ -187,6 +189,14 @@ class Settings(Gtk.Box):
         self.key_row.append(button("Save", "Check and save this key", self.save_key))
         self.append(self.key_row)
 
+        self.address_row = Gtk.Box(spacing=6)
+        self.address = Gtk.Entry(hexpand=True, placeholder_text="Address (blank to search)")
+        self.address.connect("activate", lambda *_: self.connect_local())
+        self.address_row.append(self.address)
+        self.address_row.append(button("Connect", "Works with Ollama, LM Studio and similar",
+                                       self.connect_local))
+        self.append(self.address_row)
+
         account = Gtk.Box(spacing=6)
         self.account = Gtk.Label(xalign=0, hexpand=True, wrap=True, max_width_chars=24)
         self.account.add_css_class("status")
@@ -245,6 +255,18 @@ class Settings(Gtk.Box):
         self.note.add_css_class("status")
         self.append(self.note)
 
+        self.heading("Updates")
+        self.version = Gtk.Label(xalign=0, wrap=True, max_width_chars=36)
+        self.version.add_css_class("status")
+        self.append(self.version)
+        self.update_button = button("Check for updates", "", self.on_update)
+        self.append(self.update_button)
+        auto = Gtk.CheckButton(label="Update automatically while I'm away",
+                               active=self.control.config["auto_update"])
+        auto.connect("toggled", lambda b: self.control.set_auto_update(b.get_active()))
+        self.append(auto)
+        self.show_update()
+
     def heading(self, text):
         label = Gtk.Label(label=text, xalign=0)
         label.add_css_class("title")
@@ -260,12 +282,14 @@ class Settings(Gtk.Box):
         self.key.set_text("")
         self.note.set_label("")
         self.show_pet()
-        self.key_row.set_visible(provider.uses_key)
+        self.address.set_text(control.config["local_address"])
+        self.key_row.set_visible(provider.kind == "key")
+        self.address_row.set_visible(provider.kind == "local")
         self.sign_in.set_visible(False)
-        self.link.set_label("Get a key" if provider.uses_key else "How to install")
-        self.finding.set_visible(provider.uses_key)
-        self.locate.set_visible(not provider.uses_key)
-        self.recheck.set_visible(not provider.uses_key)
+        self.link.set_label(LINKS[provider.kind])
+        self.finding.set_visible(provider.kind == "key")
+        self.locate.set_visible(provider.kind == "command")
+        self.recheck.set_visible(provider.kind == "command")
         self.show_models([])
         self.loading = False
         self.account.set_label("Checking…")
@@ -277,7 +301,11 @@ class Settings(Gtk.Box):
                 return  # another AI was picked meanwhile
             ready, message, models = result or (False, error, [])
             self.account.set_label(message)
-            if not provider.uses_key:
+            if provider.kind == "local":
+                self.finding.set_visible(not ready)
+                if ready:
+                    self.address.set_text(provider.address)
+            elif provider.kind == "command":
                 installed = provider.find() is not None
                 self.sign_in.set_visible(installed and not ready)
                 self.sign_in.set_sensitive(True)
@@ -353,6 +381,21 @@ class Settings(Gtk.Box):
         if key:
             self.account.set_label("Checking the key…")
             self.control.save_key(key, self.on_account(self.control.provider))
+
+    def connect_local(self):
+        self.account.set_label("Looking…")
+        self.control.connect_local(self.address.get_text(),
+                                   self.on_account(self.control.provider))
+
+    def show_update(self):
+        control = self.control
+        self.version.set_label(control.update_note)
+        self.update_button.set_label(f"Update to {control.update['version']}" if control.update
+                                     else "Check for updates")
+        self.update_button.set_sensitive(not control.updating)
+
+    def on_update(self):
+        self.control.install_update() if self.control.update else self.control.check_updates()
 
     def on_sign_in(self):
         self.sign_in.set_sensitive(False)
@@ -470,6 +513,7 @@ class Pet(Gtk.Application):
         if problems:
             self.show_chat()
         GLib.timeout_add(33, self.tick)
+        self.control.watch_for_updates()
 
     def build_chat(self):
         self.chat = layer_window(self, "claude-pet-chat", CHAT_W, CHAT_H)
@@ -552,6 +596,13 @@ class Pet(Gtk.Application):
 
     def set_draft(self, text):
         self.entry.set_text(text)
+
+    def show_update(self):
+        self.settings.show_update()
+
+    def announce(self, text):
+        self.add_bubble(text, "pet")
+        self.hop()
 
     def hop(self):
         self.pet.creature.hop()
@@ -728,4 +779,8 @@ class Pet(Gtk.Application):
 
 
 def main(argv):
-    return Pet().run(argv)
+    pet = Pet()
+    code = pet.run(argv)
+    if pet.win is not None and pet.control.after_close:
+        pet.control.after_close()
+    return code

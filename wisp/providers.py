@@ -1,10 +1,12 @@
 """The AIs the pet can talk to. Every call here blocks: run it on a thread."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -50,7 +52,7 @@ def popen(cmd, **kwargs):
 
 class Provider:
     id = label = ai = ""
-    uses_key = False
+    kind = "command"  # or "key" or "local": what its settings ask for
     link = ""  # where to get a key, or install the command
 
     def __init__(self, config, keys):
@@ -261,26 +263,30 @@ class ChatGPT(CliProvider):
 
 
 class ApiProvider(Provider):
-    uses_key = True
+    kind = "key"
     base = ""
+    timeout = 120
+    opener = urllib.request.build_opener()
 
     def __init__(self, config, keys):
         super().__init__(config, keys)
         self.history = []
 
     def request(self, path, key, body=None):
+        headers = {"Content-Type": "application/json", "User-Agent": "wisp-desktop-pet"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(
-            self.base + path,
-            data=json.dumps(body).encode() if body is not None else None,
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                     "User-Agent": "wisp-desktop-pet"})
+            self.base + path, headers=headers,
+            data=json.dumps(body).encode() if body is not None else None)
         try:
-            return urllib.request.urlopen(request, timeout=120)
+            return self.opener.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as err:
             if err.code == 401:
                 raise ProviderError(f"{self.ai} didn't accept that API key.") from err
             try:
-                detail = json.loads(err.read())["error"]["message"]
+                detail = json.loads(err.read())["error"]
+                detail = detail if isinstance(detail, str) else detail["message"]
             except (ValueError, KeyError, TypeError, OSError):
                 detail = err.reason
             raise ProviderError(f"{self.ai} error {err.code}: {detail}") from err
@@ -300,10 +306,17 @@ class ApiProvider(Provider):
     def is_chat_model(model):
         return True
 
+    def clean(self, text):
+        """What to show and remember of the text so far."""
+        return text
+
     def ask(self, prompt, on_text):
         key = self.keys.get(self.id)
         if not key:
             raise ProviderError(f"Add your {self.ai} API key in Settings first.")
+        return self.converse(key, prompt, on_text)
+
+    def converse(self, key, prompt, on_text):
         turn = self.history + [{"role": "user", "content": prompt}]
         text, finished = "", False
         try:
@@ -322,13 +335,14 @@ class ApiProvider(Provider):
                     finished = finished or done
                     if piece:
                         text += piece
-                        on_text(text)
+                        on_text(self.clean(text))
         except (OSError, ValueError) as err:
             raise ProviderError(f"The connection to {self.ai} broke: {err}") from err
         if not finished:
             raise ProviderError(f"{self.ai} stopped before finishing its reply.")
+        text = self.clean(text).strip()
         self.history = turn + [{"role": "assistant", "content": text}]
-        return text.strip()
+        return text
 
     def payload(self, key, turn):
         """Arguments for request()."""
@@ -365,9 +379,8 @@ class OpenAI(ApiProvider):
         return "", kind in ("response.completed", "response.incomplete")
 
 
-class DeepSeek(ApiProvider):
-    id, label, ai = "deepseek", "DeepSeek API key", "DeepSeek"
-    base, link = "https://api.deepseek.com", "https://platform.deepseek.com/api_keys"
+class ChatCompletions(ApiProvider):
+    """The older OpenAI-style API that most other servers copy."""
 
     def payload(self, key, turn):
         system = {"role": "system", "content": self.config.instructions(self.ai)}
@@ -376,9 +389,91 @@ class DeepSeek(ApiProvider):
 
     def parse(self, event):
         if event.get("error"):
-            raise ProviderError(event["error"].get("message") or "DeepSeek returned an error.")
+            raise ProviderError((event["error"].get("message") if isinstance(event["error"], dict)
+                                 else event["error"]) or f"{self.ai} returned an error.")
         choice = (event.get("choices") or [{}])[0]
         return (choice.get("delta") or {}).get("content") or "", bool(choice.get("finish_reason"))
 
 
-PROVIDERS = {p.id: p for p in (Claude, ChatGPT, OpenAI, DeepSeek)}
+class DeepSeek(ChatCompletions):
+    id, label, ai = "deepseek", "DeepSeek API key", "DeepSeek"
+    base, link = "https://api.deepseek.com", "https://platform.deepseek.com/api_keys"
+
+
+class Local(ChatCompletions):
+    """A model on this computer or network, in Ollama, LM Studio or anything alike."""
+    id, label, ai = "local", "Local model", "a local AI model"
+    kind, link = "local", "https://ollama.com/download"
+    timeout = 600  # the first message may have to load a large model
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    known = (("Ollama", 11434), ("LM Studio", 1234), ("a local server", 8080), ("Jan", 1337))
+
+    def __init__(self, config, keys):
+        super().__init__(config, keys)
+        self.address = config["local_address"]
+
+    @property
+    def base(self):
+        return self.address
+
+    @staticmethod
+    def is_chat_model(model):
+        return "embed" not in model.lower()
+
+    @staticmethod
+    def full_address(text):
+        """Accepts "localhost:1234" as well as a complete address."""
+        text = text.strip().rstrip("/")
+        if "://" not in text:
+            text = "http://" + text
+        return text if urllib.parse.urlsplit(text).path else text + "/v1"
+
+    def list_models(self, key=None):
+        try:
+            with self.opener.open(self.address + "/models", timeout=5) as response:
+                ids = [m["id"] for m in json.load(response)["data"] or []]
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            raise ProviderError(f"Couldn't reach {self.address}. Is it running? "
+                                f"({getattr(err, 'reason', err)})") from err
+        return sorted(filter(self.is_chat_model, ids))
+
+    def connect(self, address):
+        """Use this address, or find a server if blank. Returns (message, models)."""
+        if address.strip():
+            self.address, name = self.full_address(address), None
+            models = self.list_models()
+        else:
+            for name, port in self.known:
+                self.address = f"http://127.0.0.1:{port}/v1"
+                try:
+                    models = self.list_models()
+                    break
+                except ProviderError:
+                    continue
+            else:
+                self.address = ""
+                raise ProviderError("I couldn't find a local AI. Start Ollama or LM Studio's "
+                                    "server, or type its address above.")
+        name = name or "your server"
+        if not models:
+            return f"Found {name}, but it has no models yet. Download one there first.", models
+        return f"Connected to {name}.", models
+
+    def clean(self, text):
+        """Hide the reasoning some models write out before their answer."""
+        return re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.DOTALL).lstrip()
+
+    def ask(self, prompt, on_text):
+        if not self.address:
+            self.connect("")
+        self.chosen = self.model or next(iter(self.list_models()), "")
+        if not self.chosen:
+            raise ProviderError("Your local AI has no models yet. Download one there first.")
+        return self.converse(None, prompt, on_text)
+
+    def payload(self, key, turn):
+        path, key, body = super().payload(key, turn)
+        return path, key, {**body, "model": self.chosen}
+
+
+PROVIDERS = {p.id: p for p in (Claude, ChatGPT, OpenAI, DeepSeek, Local)}

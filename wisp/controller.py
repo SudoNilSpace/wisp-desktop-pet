@@ -2,7 +2,7 @@
 
 The view supplies: post(fn), add_bubble(text, kind), set_bubble(handle, text, kind),
 clear_bubbles(), refresh(), hop(), show_chat(), chat_visible(), set_draft(text),
-show_pet() and load_pixels(path).
+show_pet(), load_pixels(path), show_update(), announce(text) and shutdown_pet().
 """
 import math
 import re
@@ -10,13 +10,14 @@ import threading
 import time
 from pathlib import Path
 
-from . import imaging
+from . import imaging, updates
 from .config import CONFIG_DIR, Config, Keys
-from .providers import PROVIDERS, CliProvider, ProviderError
+from .providers import PROVIDERS, ProviderError
 from .voice import make_voice
 
 SLEEP_AFTER = 180
 MAX_RECORDING = 90
+CHECK_EVERY = 6 * 60 * 60
 
 
 class Controller:
@@ -30,6 +31,10 @@ class Controller:
         self.reply = None  # [bubble handle, has text arrived]
         self.record_timer = None
         self.last_active = time.monotonic()
+        self.update = None  # a newer release, once one is found
+        self.updating = False
+        self.update_note = f"Version {updates.__version__}"
+        self.after_close = None
         self.connect()
 
     # --- conversation --------------------------------------------------
@@ -54,7 +59,7 @@ class Controller:
         old, self.busy = self.provider, False
         # Carry the conversation on from the last finished reply.
         self.connect()
-        for field in ("session", "history", "told"):
+        for field in ("session", "history", "told", "address"):
             if hasattr(old, field):
                 setattr(self.provider, field, getattr(old, field))
         old.cancel()
@@ -225,14 +230,34 @@ class Controller:
     def check_account(self, on_done):
         """on_done((ready, message, models), error)"""
         provider = self.provider
+        if provider.kind == "local":
+            self.connect_local(self.config["local_address"], on_done)
+            return
 
         def work():
-            if isinstance(provider, CliProvider):
+            if provider.kind == "command":
                 return (*provider.account(), [])
             if not self.keys.get(provider.id):
                 return False, "No key saved yet.", []
             return True, "Key saved.", provider.list_models()
         self.background(work, on_done)
+
+    def connect_local(self, address, on_done):
+        """Use a local server, or look for one if the address is blank."""
+        provider = self.provider
+
+        def done(result, error):
+            if error:
+                on_done(None, error)
+                return
+            if provider.address != self.config["local_address"]:
+                if self.config["local_address"]:
+                    self.config["models"]["local"] = ""  # the new server has its own
+                self.config["local_address"] = provider.address
+                self.config.save()
+            message, models = result
+            on_done((bool(models), message, models), None)
+        self.background(lambda: provider.connect(address), done)
 
     def save_key(self, key, on_done):
         """Check the key with the AI before keeping it."""
@@ -252,6 +277,84 @@ class Controller:
             return (*provider.account(), [])
         self.background(work, on_done)
 
+    # --- updates -------------------------------------------------------
+    def watch_for_updates(self):
+        """Look for a new version now and then, for as long as the pet runs."""
+        def run():
+            time.sleep(15)
+            next_check = 0
+            while True:
+                if self.config["check_updates"] and time.monotonic() >= next_check:
+                    next_check = time.monotonic() + CHECK_EVERY
+                    self.view.post(lambda: self.check_updates(quiet=True))
+                time.sleep(60)
+                self.view.post(self.update_if_away)
+        threading.Thread(target=run, daemon=True).start()
+
+    def check_updates(self, quiet=False):
+        if self.updating:
+            return
+        known = self.update and self.update["version"]
+        if not quiet:
+            self.update_note = "Checking…"
+            self.view.show_update()
+
+        def done(release, error):
+            if self.updating:
+                return
+            if error and quiet:
+                return  # probably offline; it will try again
+            self.update = release or (self.update if error else None)
+            if release:
+                self.update_note = f"Version {release['version']} is ready."
+                if quiet and release["version"] != known and not self.config["auto_update"]:
+                    self.view.announce(f"Version {release['version']} is ready! "
+                                       "Open Settings and press Update.")
+            else:
+                self.update_note = error or f"Version {updates.__version__} is the latest."
+            self.view.show_update()
+        self.background(updates.check, done)
+
+    def install_update(self):
+        if not self.update or self.updating:
+            return
+        self.updating = True
+        release, shown = self.update, [-1]
+        self.update_note = "Downloading…"
+        self.view.show_update()
+
+        def progress(percent):
+            if percent != shown[0]:
+                shown[0] = percent
+                self.view.post(lambda: report(percent))
+
+        def report(percent):
+            if self.updating:
+                self.update_note = f"Downloading… {percent}%"
+                self.view.show_update()
+
+        def done(after_close, error):
+            if error:
+                self.updating, self.update = False, None  # until the next check
+                self.update_note = error
+                self.view.show_update()
+                return
+            self.after_close = after_close
+            self.view.shutdown_pet()
+        self.background(lambda: updates.install(release, progress), done)
+
+    def update_if_away(self):
+        away = (time.monotonic() - self.last_active > SLEEP_AFTER
+                and not self.view.chat_visible())
+        working = self.busy or self.transcribing or self.voice.recording
+        if self.config["auto_update"] and self.update and away and not working:
+            self.install_update()
+
+    def set_auto_update(self, enabled):
+        self.config["auto_update"] = enabled
+        self.config.save()
+
+    # --- pets ----------------------------------------------------------
     def choose_pet(self, pet_id):
         if pet_id != self.config["pet"]:
             self.config["pet"] = pet_id

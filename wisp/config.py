@@ -20,11 +20,15 @@ DEFAULT_MODELS = {
     "chatgpt": "",  # blank: whatever Codex uses by default
     "openai": "gpt-6-luna",
     "deepseek": "deepseek-flash",
+    "local": "",  # blank: the first one the server offers
 }
 DEFAULTS = {
     "provider": "claude",
     "models": DEFAULT_MODELS,
     "commands": {},  # where to find "claude" or "codex", if not found automatically
+    "local_address": "",  # blank: look for Ollama, LM Studio and similar
+    "check_updates": True,
+    "auto_update": False,  # install updates by itself while you're away
     "pet": "wisp",
     "pets": {},  # your own pets, and changes to the built-in ones
     "drag_lag": 0.03,  # seconds the pet trails the cursor; 0 sticks to it

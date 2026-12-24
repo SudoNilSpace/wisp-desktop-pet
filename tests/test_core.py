@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import os
 import sys
@@ -11,7 +13,7 @@ from unittest import mock
 
 from wisp import config as config_module
 from wisp import controller as controller_module
-from wisp import imaging, providers
+from wisp import imaging, providers, updates
 from wisp.config import Config
 from wisp.controller import Controller, Follower
 
@@ -23,6 +25,9 @@ class FakeApi(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/v1/"):  # a local server wants no key
+            return self.answer(200, json.dumps(
+                {"data": [{"id": "nomic-embed"}, {"id": "thinker"}]}))
         ok = self.headers["Authorization"] == "Bearer good"
         self.answer(200 if ok else 401, json.dumps(
             {"data": [{"id": "gpt-a"}, {"id": "gpt-a-audio"}, {"id": "embed"}]}))
@@ -36,6 +41,8 @@ class FakeApi(BaseHTTPRequestHandler):
             events.append({"type": "response.completed"})
         else:
             events = [{"choices": [{"delta": {"reasoning_content": "hmm", "content": None}}]}]
+            if body["model"] == "thinker":
+                words = ["<thi", "nk>secret", "</think>\n\nHel", "lo"]
             events += [{"choices": [{"delta": {"content": w}}]} for w in words]
             events.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
         if body["model"] == "broken":
@@ -76,7 +83,10 @@ class View:
     def refresh(self):
         pass
 
-    hop = show_chat = show_pet = refresh
+    hop = show_chat = show_pet = show_update = refresh
+
+    def announce(self, text):
+        self.add_bubble(text, "pet")
 
     def load_pixels(self, _path):
         return 2, 1, b"\x00\x00\x00\xff" * 2
@@ -150,6 +160,89 @@ class ApiTest(Base):
         control.send("hi")
         view.wait(lambda: not control.busy)
         self.assertEqual(view.bubbles, [["hi", "user"], ["Hello", "pet"]])
+
+
+    def test_local_model(self):
+        self.config["provider"] = "local"
+        view = View()
+        control = Controller(view, self.config, Keys(), mock.Mock(recording=False))
+        port = providers.DeepSeek.base.rsplit(":")[-1]
+        results = []
+        for address in (f"localhost:{port}/", ""):  # typed, then found by itself
+            with mock.patch.object(providers.Local, "known", (("Nothing", 9), ("Ollama", port))):
+                control.connect_local(address, lambda *r: results.append(r))
+                view.wait(lambda: results)
+            (ready, _, models), error = results.pop()
+            self.assertEqual((ready, models, error), (True, ["thinker"], None))
+        self.assertEqual(self.config["local_address"], f"http://127.0.0.1:{port}/v1")
+        control.new_chat()
+        control.send("hi")
+        view.wait(lambda: not control.busy)
+        self.assertEqual(view.bubbles[-1], ["Hello", "pet"])
+        self.assertEqual(control.provider.history[-1]["content"], "Hello")
+        control.connect_local("localhost:9", lambda *r: results.append(r))
+        view.wait(lambda: results)
+        self.assertIn("Is it running?", results[0][1])
+
+
+class UpdateTest(Base):
+    def release(self, version, body=b"new", digest=None, url=updates.DOWNLOADS + "x"):
+        digest = digest or "sha256:" + hashlib.sha256(body).hexdigest()
+        return {"tag_name": version, "assets": [{
+            "name": "Wisp.exe", "size": len(body), "digest": digest,
+            "browser_download_url": url}]}
+
+    def patch(self, release, body=b"new"):
+        def fetch(url, timeout=0):
+            return io.BytesIO(json.dumps(release).encode() if url == updates.LATEST else body)
+        self.enterContext(mock.patch.object(updates, "fetch", fetch))
+
+    def test_versions(self):
+        for tag, newer in (("v99.0.0", True), ("v1.0.9", False),
+                           ("v" + updates.__version__, False)):
+            self.patch(self.release(tag))
+            self.assertEqual(updates.check() is not None, newer, tag)
+        self.assertGreater(updates.numbers("1.10.0"), updates.numbers("1.9.0"))
+
+    def test_portable_swap(self):
+        exe = self.folder / "Wisp.exe"
+        exe.write_bytes(b"old")
+        self.enterContext(mock.patch.object(updates, "how", lambda: "portable"))
+        self.enterContext(mock.patch.object(sys, "executable", str(exe)))
+        for bad in ({"digest": "sha256:00"}, {"digest": "none"}, {"url": "https://evil.example/x"}):
+            self.patch(self.release("v99.0.0", **bad))
+            with self.assertRaises(updates.UpdateError):
+                updates.install(updates.check())
+            self.assertEqual([p.name for p in self.folder.iterdir()], ["Wisp.exe"])
+        self.patch(self.release("v99.0.0"))
+        seen = []
+        updates.install(updates.check(), seen.append)
+        self.assertEqual((exe.read_bytes(), seen[-1]), (b"new", 100))
+        updates.tidy()
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["Wisp.exe"])
+
+    def test_automatic_only_while_away(self):
+        view = View()
+        view.shutdown_pet = mock.Mock()
+        control = Controller(view, Config(), Keys(), mock.Mock(recording=False))
+        self.patch(self.release("v99.0.0"))
+        control.check_updates(quiet=True)
+        view.wait(lambda: control.update)
+        self.assertEqual(len(view.bubbles), 1)  # told about it once
+        restart = mock.Mock()
+        with mock.patch.object(updates, "install", lambda *_: restart):
+            control.last_active = -10 ** 6
+            view.chat_visible = lambda: False
+            control.update_if_away()  # not switched on
+            self.assertFalse(control.updating)
+            control.set_auto_update(True)
+            control.busy = True
+            control.update_if_away()
+            self.assertFalse(control.updating)
+            control.busy = False
+            control.update_if_away()
+            view.wait(lambda: control.after_close)
+        view.shutdown_pet.assert_called_once()
 
 
 class CodexTest(Base):

@@ -1,7 +1,7 @@
 # Wisp
 
 A small creature that lives on your desktop. Click it to type, or right-click it to
-talk, and it answers using Claude, ChatGPT or DeepSeek.
+talk, and it answers using Claude, ChatGPT, DeepSeek or a model on your own computer.
 
 This is an unofficial project. It isn't made or endorsed by Anthropic, OpenAI or DeepSeek.
 
@@ -56,9 +56,13 @@ Click the gear in the chat, then pick one under **Talk to**:
 | ChatGPT account | [Codex CLI](https://github.com/openai/codex#quickstart), signed in with ChatGPT |
 | OpenAI API key | A key from [platform.openai.com](https://platform.openai.com/api-keys) |
 | DeepSeek API key | A key from [platform.deepseek.com](https://platform.deepseek.com/api_keys) |
+| Local model | [Ollama](https://ollama.com/download), [LM Studio](https://lmstudio.ai) or any server with an OpenAI-style API |
 
 If Wisp can't find Claude Code or Codex after you install it, press **Check again**, or
 **Find it…** to point to the file yourself.
+
+For a local model, start Ollama or LM Studio's server and Wisp finds it by itself. For
+anything else, type its address, such as `192.168.1.20:8000`, and press **Connect**.
 
 API keys are billed by their provider, separately from any subscription.
 
@@ -66,8 +70,18 @@ API keys are billed by their provider, separately from any subscription.
 
 - API keys are stored in the system keyring (Windows Credential Manager or Secret
   Service), not in a file.
-- Speech is turned into text on your computer. Only the text is sent to the AI you chose.
+- Speech is turned into text on your computer. Only the text is sent to the AI you chose,
+  and with a local model it goes no further than that server.
 - The speech model is downloaded from Hugging Face the first time you talk.
+
+- Wisp asks GitHub for the latest version a few times a day. Set `check_updates` to
+  `false` in the settings file to stop that.
+
+## Updates
+
+Wisp tells you when a new version is ready; press **Update** in Settings to install it.
+Tick **Update automatically while I'm away** to have it done for you. Every download is
+checked against the checksum GitHub publishes. On Linux, updating runs `git pull`.
 
 ## Settings file
 

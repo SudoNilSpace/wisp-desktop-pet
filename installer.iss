@@ -44,8 +44,15 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\Wisp.exe"; Description: "Start Wisp now"; Flags: nowait postinstall skipifsilent
+; Wisp updating itself: open the new version again.
+Filename: "{app}\Wisp.exe"; Parameters: "--updated"; Flags: nowait; Check: Relaunching
 
 [Code]
+function Relaunching: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
+
 procedure ClosePet;
 var
   Code: Integer;
