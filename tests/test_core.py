@@ -47,6 +47,8 @@ class FakeApi(BaseHTTPRequestHandler):
             events.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
         if body["model"] == "broken":
             events = events[:1]
+        if body["model"] == "strict" and "reasoning_effort" in body:
+            return self.answer(400, json.dumps({"error": "unknown option"}))
         if body["model"] == "missing":
             return self.answer(404, json.dumps({"error": {"message": "no such model"}}))
         self.answer(200, "".join(f"data: {json.dumps(e)}\n\n" for e in events))
@@ -183,6 +185,11 @@ class ApiTest(Base):
         view.wait(lambda: not control.busy)
         self.assertEqual(view.bubbles[-1], ["Hello", "pet"])
         self.assertEqual(control.provider.history[-1]["content"], "Hello")
+        self.assertEqual(FakeApi.requests[-1]["reasoning_effort"], "none")
+        control.choose_model("strict")  # refuses options it doesn't know
+        control.send("hi")
+        view.wait(lambda: not control.busy)
+        self.assertEqual(view.bubbles[-1], ["Hello", "pet"])
         control.connect_server("localhost:9", "", lambda *r: results.append(r))
         view.wait(lambda: results)
         self.assertIn("Is it running?", results[0][1])
@@ -199,20 +206,35 @@ class ApiTest(Base):
             view.wait(lambda: results)
             return results[0]
         address = providers.DeepSeek.base + "/v1"
-        (ready, message, models), _ = connect(address, "secret")
-        self.assertEqual((ready, models, keys), (True, ["thinker"], {"service": "secret"}))
+        host = address.split("/")[2]
+        (ready, _, models), _ = connect(address, "")  # reachable, but still wants a key
+        self.assertEqual((ready, models, keys), (True, ["thinker"], {}))
+        connect(address, "secret")
+        self.assertEqual(keys, {"service:" + host: "secret"})
         control.send("hi")
         view.wait(lambda: not control.busy)
-        self.assertIn("pick a model", view.bubbles[-1][0])  # never guess: it may cost money
+        self.assertIn("a model in Settings", view.bubbles[-1][0])  # never guess: it may cost
         control.choose_model("thinker")
         control.send("hi")
         view.wait(lambda: not control.busy)
         self.assertEqual(view.bubbles[-1], ["Hello", "pet"])
+        other = address.replace("127.0.0.1", "localhost")
+        self.assertIn("Paste your key", connect(other, "")[0][1])  # not given the first one's
         connect(address, "")
-        self.assertEqual(keys, {"service": "secret"})
-        connect(address.replace("127.0.0.1", "localhost"), "")
-        self.assertEqual(keys, {})  # a new address doesn't get the old key
+        self.assertEqual(keys, {"service:" + host: "secret"})
         self.assertEqual(providers.Service.full_address("api.x.ai/v1/"), "https://api.x.ai/v1")
+
+    def test_known_services(self):
+        self.config["provider"] = "service"
+        control = Controller(View(), self.config, Keys(), mock.Mock(recording=False))
+        self.assertEqual(control.service_chosen(), 0)
+        self.config["service_address"] = "https://api.orcarouter.ai/v1"
+        self.assertEqual(control.service_choices()[control.service_chosen()][1], "OrcaRouter")
+        self.config["service_address"] = "https://example.com/v1"
+        self.assertEqual(control.service_choices()[control.service_chosen()][0], None)
+        with mock.patch.object(providers.Local, "list_models",
+                               lambda *_: ["a-paid", "b:free", "c", "d-free"]):
+            self.assertEqual(control.provider.list_models(), ["b:free", "d-free", "a-paid", "c"])
 
 
 class UpdateTest(Base):

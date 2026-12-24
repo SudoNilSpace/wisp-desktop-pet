@@ -267,8 +267,20 @@ class Controller:
                 self.config[setting] = provider.address
                 self.config.save()
             message, models = result
+            self.view.refresh()
             on_done((bool(models), message, models), None)
         self.background(lambda: provider.connect(address, key), done)
+
+    def service_choices(self):
+        """(address, name) for the picker. None means typing in an address."""
+        known = [(address, name) for name, (address, _) in self.provider.services.items()]
+        return [("", "Pick a service…"), *known, (None, "Another address…")]
+
+    def service_chosen(self):
+        """Which of service_choices() is in use."""
+        address = self.config["service_address"]
+        addresses = [known for known, _ in self.service_choices()]
+        return addresses.index(address) if address in addresses else len(addresses) - 1
 
     def save_key(self, key, on_done):
         """Check the key with the AI before keeping it."""

@@ -435,6 +435,7 @@ class Local(ChatCompletions):
     short = "Local"
     kind, link = "local", "https://ollama.com/download"
     setting, scheme = "local_address", "http://"
+    extra = {}
     timeout = 600  # the first message may have to load a large model
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     known = (("Ollama", 11434), ("LM Studio", 1234), ("a local server", 8080), ("Jan", 1337))
@@ -507,39 +508,77 @@ class Local(ChatCompletions):
         self.chosen = self.model or next(iter(self.list_models()), "")
         if not self.chosen:
             raise ProviderError("Your local AI has no models yet. Download one there first.")
-        return self.converse(None, prompt, on_text)
+        # Small models can think for minutes about "hello", so ask them not to.
+        self.extra = {"reasoning_effort": "none"}
+        try:
+            return self.converse(None, prompt, on_text)
+        except ProviderError as err:
+            if " error 400" not in str(err) or self.cancelled:
+                raise
+            self.extra = {}  # this server doesn't know that option
+            return self.converse(None, prompt, on_text)
 
     def payload(self, key, turn):
         path, key, body = super().payload(key, turn)
-        return path, key, {**body, "model": self.chosen}
+        return path, key, {**body, **self.extra, "model": self.chosen}
 
 
 class Service(Local):
-    """Any other online service with an OpenAI-style API, such as OpenRouter."""
+    """Another online service with an OpenAI-style API, such as OpenRouter."""
     id, label, ai = "service", "Other service", "an online AI model"
-    short, kind, link = "Service", "service", ""
+    short, kind = "Service", "service"
     setting, scheme = "service_address", "https://"
     timeout = 120
     opener = urllib.request.build_opener()
+    # name: (address, where to get a key)
+    services = {
+        "OpenRouter": ("https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
+        "OrcaRouter": ("https://api.orcarouter.ai/v1", "https://www.orcarouter.ai"),
+        "Google Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai",
+                          "https://aistudio.google.com/apikey"),
+        "Groq": ("https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
+        "Mistral": ("https://api.mistral.ai/v1", "https://console.mistral.ai/api-keys"),
+    }
+
+    @property
+    def name(self):
+        """The known service in use, or None."""
+        return next((name for name, (address, _) in self.services.items()
+                     if address == self.address), None)
+
+    @property
+    def link(self):
+        return self.services[self.name][1] if self.name else ""
+
+    @property
+    def key_id(self):
+        """Each server has its own key, so none is ever sent to another."""
+        return "service:" + urllib.parse.urlsplit(self.address).netloc.lower()
 
     def connect(self, address, key=None):
         if not address.strip():
-            raise ProviderError("Type the service's API address above, and your key.")
+            raise ProviderError("Pick a service, then paste your key.")
         self.address = self.full_address(address)
+        name = self.name or "the server"
+        key = key or None
+        saved = self.keys.get(self.key_id)
+        models = self.list_models(key or saved) if key or saved or not self.name else []
         if key:
-            self.keys.set(self.id, key)
-        elif self.address != self.config[self.setting]:
-            self.keys.clear(self.id)  # never send one service's key to another
-        models = self.list_models(self.keys.get(self.id))
-        if not self.keys.get(self.id):
-            return "Found it, but there's no key yet. Paste one above and press Save.", models
-        return "Connected. Key saved. Pick a model below.", models
+            self.keys.set(self.key_id, key)
+        elif not saved:
+            return f"Paste your key for {name} above and press Save.", models
+        return f"Connected to {name}. Pick a model below.", models
+
+    def list_models(self, key=None):
+        def costs(model):
+            return not model.endswith(("-free", ":free"))
+        return sorted(super().list_models(key), key=lambda model: (costs(model), model))
 
     def ask(self, prompt, on_text):
         self.chosen = self.model
         if not self.address or not self.chosen:
-            raise ProviderError("Set the service's address and pick a model in Settings first.")
-        return self.converse(self.keys.get(self.id), prompt, on_text)
+            raise ProviderError("Pick a service and a model in Settings first.")
+        return self.converse(self.keys.get(self.key_id), prompt, on_text)
 
 
 PROVIDERS = {p.id: p for p in (Claude, ChatGPT, OpenAI, DeepSeek, Local, Service)}

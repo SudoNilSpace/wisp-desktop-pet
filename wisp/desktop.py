@@ -24,7 +24,8 @@ from .providers import PROVIDERS
 CHAT_W, CHAT_H = 360, 440  # the same as on Linux
 ASSETS = Path(__file__).resolve().parent / "assets"
 RESTING = STATE_DIR / "resting"
-LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama", "service": ""}
+LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama",
+         "service": "Get a key"}
 ADDRESS_HINTS = {"local": "Address (blank to search)", "service": "api.example.com/v1"}
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -209,6 +210,9 @@ class Settings(QWidget):
         self.provider.addItems([p.label for p in PROVIDERS.values()])
         self.provider.activated.connect(self.on_provider)
         layout.addWidget(self.provider)
+        self.service = Choice()
+        self.service.activated.connect(self.on_service)
+        layout.addWidget(self.service)
         self.key = QLineEdit(placeholderText="Paste your API key")
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.returnPressed.connect(self.save_key)
@@ -297,10 +301,16 @@ class Settings(QWidget):
         for widget in (self.key, self.save):
             widget.setVisible(provider.kind in ("key", "service"))
         for widget in (self.address, self.connect_button):
-            widget.setVisible(server)
+            widget.setVisible(provider.kind == "local")
         self.sign_in.hide()
         self.link.setText(LINKS[provider.kind])
         self.link.setVisible(provider.kind == "key")
+        self.service.setVisible(provider.kind == "service")
+        if provider.kind == "service":
+            self.service.clear()
+            self.service.addItems([name for _, name in self.control.service_choices()])
+            self.service.setCurrentIndex(self.control.service_chosen())
+            self.show_service(self.control.service_chosen())
         self.locate.hide()
         self.recheck.hide()
         self.account.setText("Checking…")
@@ -313,7 +323,8 @@ class Settings(QWidget):
             ready, message, models = result or (False, error, [])
             self.account.setText(message)
             if provider.kind in ("local", "service"):
-                self.link.setVisible(provider.kind == "local" and not ready)
+                if provider.kind == "local":
+                    self.link.setVisible(not ready)
                 if ready:
                     self.key.clear()
                     self.address.setText(provider.address)
@@ -392,6 +403,25 @@ class Settings(QWidget):
         elif key:
             self.account.setText("Checking the key…")
             self.control.save_key(key, self.on_account(self.control.provider))
+
+    def show_service(self, index):
+        """Only ask for an address if the service isn't a known one."""
+        address = self.control.service_choices()[index][0]
+        for widget in (self.address, self.connect_button):
+            widget.setVisible(address is None)
+        for widget in (self.key, self.save):
+            widget.setVisible(address != "")
+        self.link.setVisible(bool(address))
+        return address
+
+    def on_service(self, index):
+        address = self.show_service(index)
+        self.key.clear()
+        self.address.setText(address or "")
+        self.show_models([])
+        self.account.clear()
+        if address:
+            self.connect_server()
 
     def connect_server(self):
         self.account.setText("Connecting…")

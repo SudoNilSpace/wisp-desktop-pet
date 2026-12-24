@@ -22,7 +22,8 @@ from .imaging import MAX_SIZE  # noqa: E402
 from .providers import PROVIDERS  # noqa: E402
 
 ADDRESS_HINTS = {"local": "Address (blank to search)", "service": "api.example.com/v1"}
-LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama", "service": ""}
+LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama",
+         "service": "Get a key"}
 
 CHAT_W, CHAT_H = 360, 440
 ACTIONS = ("--toggle", "--talk", "--ask", "--summon", "--quit")
@@ -182,6 +183,10 @@ class Settings(Gtk.Box):
         self.provider.connect("notify::selected", self.on_provider)
         self.append(self.provider)
 
+        self.service = Gtk.DropDown()
+        self.service.connect("notify::selected", self.on_service)
+        self.append(self.service)
+
         self.key_row = Gtk.Box(spacing=6)
         self.key = Gtk.PasswordEntry(hexpand=True, show_peek_icon=True,
                                      placeholder_text="Paste your API key")
@@ -285,7 +290,13 @@ class Settings(Gtk.Box):
             self.address.set_text(control.config[provider.setting])
             self.address.set_placeholder_text(ADDRESS_HINTS[provider.kind])
         self.key_row.set_visible(provider.kind in ("key", "service"))
-        self.address_row.set_visible(server)
+        self.address_row.set_visible(provider.kind == "local")
+        self.service.set_visible(provider.kind == "service")
+        if provider.kind == "service":
+            choices = control.service_choices()
+            self.service.set_model(Gtk.StringList.new([name for _, name in choices]))
+            self.service.set_selected(control.service_chosen())
+            self.show_service(control.service_chosen())
         self.sign_in.set_visible(False)
         self.link.set_label(LINKS[provider.kind])
         self.finding.set_visible(provider.kind == "key")
@@ -303,7 +314,8 @@ class Settings(Gtk.Box):
             ready, message, models = result or (False, error, [])
             self.account.set_label(message)
             if provider.kind in ("local", "service"):
-                self.finding.set_visible(provider.kind == "local" and not ready)
+                if provider.kind == "local":
+                    self.finding.set_visible(not ready)
                 if ready:
                     self.key.set_text("")
                     self.address.set_text(provider.address)
@@ -388,6 +400,26 @@ class Settings(Gtk.Box):
         elif key:
             self.account.set_label("Checking the key…")
             self.control.save_key(key, self.on_account(self.control.provider))
+
+    def show_service(self, index):
+        """Only ask for an address if the service isn't a known one."""
+        address = self.control.service_choices()[index][0]
+        self.address_row.set_visible(address is None)
+        self.key_row.set_visible(address != "")
+        self.finding.set_visible(bool(address))
+        self.link.set_visible(True)
+        return address
+
+    def on_service(self, *_):
+        if self.loading:
+            return
+        address = self.show_service(self.service.get_selected())
+        self.key.set_text("")
+        self.address.set_text(address or "")
+        self.show_models([])
+        self.account.set_label("")
+        if address:
+            self.connect_server()
 
     def connect_server(self):
         self.account.set_label("Connecting…")
