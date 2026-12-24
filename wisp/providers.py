@@ -434,13 +434,14 @@ class Local(ChatCompletions):
     id, label, ai = "local", "Local model", "a local AI model"
     short = "Local"
     kind, link = "local", "https://ollama.com/download"
+    setting, scheme = "local_address", "http://"
     timeout = 600  # the first message may have to load a large model
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     known = (("Ollama", 11434), ("LM Studio", 1234), ("a local server", 8080), ("Jan", 1337))
 
     def __init__(self, config, keys):
         super().__init__(config, keys)
-        self.address = config["local_address"]
+        self.address = config[self.setting]
 
     @property
     def base(self):
@@ -450,24 +451,28 @@ class Local(ChatCompletions):
     def is_chat_model(model):
         return "embed" not in model.lower()
 
-    @staticmethod
-    def full_address(text):
+    @classmethod
+    def full_address(cls, text):
         """Accepts "localhost:1234" as well as a complete address."""
         text = text.strip().rstrip("/")
         if "://" not in text:
-            text = "http://" + text
+            text = cls.scheme + text
         return text if urllib.parse.urlsplit(text).path else text + "/v1"
 
     def list_models(self, key=None):
+        request = urllib.request.Request(
+            self.address + "/models", headers={"User-Agent": "wisp-desktop-pet"})
+        if key:
+            request.add_header("Authorization", f"Bearer {key}")
         try:
-            with self.opener.open(self.address + "/models", timeout=5) as response:
+            with self.opener.open(request, timeout=10 if key else 5) as response:
                 ids = [m["id"] for m in json.load(response)["data"] or []]
         except (OSError, ValueError, KeyError, TypeError) as err:
             raise ProviderError(f"Couldn't reach {self.address}. Is it running? "
                                 f"({getattr(err, 'reason', err)})") from err
         return sorted(filter(self.is_chat_model, ids))
 
-    def connect(self, address):
+    def connect(self, address, key=None):
         """Use this address, or find a server if blank. Returns (message, models)."""
         if address.strip():
             self.address, name = self.full_address(address), None
@@ -506,4 +511,31 @@ class Local(ChatCompletions):
         return path, key, {**body, "model": self.chosen}
 
 
-PROVIDERS = {p.id: p for p in (Claude, ChatGPT, OpenAI, DeepSeek, Local)}
+class Service(Local):
+    """Any other online service with an OpenAI-style API, such as OpenRouter."""
+    id, label, ai = "service", "Other service", "an online AI model"
+    short, kind, link = "Service", "service", ""
+    setting, scheme = "service_address", "https://"
+    timeout = 120
+    opener = urllib.request.build_opener()
+
+    def connect(self, address, key=None):
+        if not address.strip():
+            raise ProviderError("Type the service's API address above, and your key.")
+        self.address = self.full_address(address)
+        if key:
+            self.keys.set(self.id, key)
+        elif self.address != self.config[self.setting]:
+            self.keys.clear(self.id)  # never send one service's key to another
+        models = self.list_models(self.keys.get(self.id))
+        saved = "Key saved." if self.keys.get(self.id) else "No key saved."
+        return f"Connected. {saved} Pick a model below.", models
+
+    def ask(self, prompt, on_text):
+        self.chosen = self.model
+        if not self.address or not self.chosen:
+            raise ProviderError("Set the service's address and pick a model in Settings first.")
+        return self.converse(self.keys.get(self.id), prompt, on_text)
+
+
+PROVIDERS = {p.id: p for p in (Claude, ChatGPT, OpenAI, DeepSeek, Local, Service)}

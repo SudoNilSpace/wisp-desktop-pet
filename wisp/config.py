@@ -21,12 +21,14 @@ DEFAULT_MODELS = {
     "openai": "gpt-6-luna",
     "deepseek": "deepseek-flash",
     "local": "",  # blank: the first one the server offers
+    "service": "",
 }
 DEFAULTS = {
     "provider": "claude",
     "models": DEFAULT_MODELS,
     "commands": {},  # where to find "claude" or "codex", if not found automatically
     "local_address": "",  # blank: look for Ollama, LM Studio and similar
+    "service_address": "",  # for "Other service"
     "check_updates": True,
     "auto_update": False,  # install updates by itself while you're away
     "pet": "wisp",

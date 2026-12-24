@@ -57,6 +57,7 @@ Click the gear in the chat, then pick one under **Talk to**:
 | OpenAI API key | A key from [platform.openai.com](https://platform.openai.com/api-keys) |
 | DeepSeek API key | A key from [platform.deepseek.com](https://platform.deepseek.com/api_keys) |
 | Local model | [Ollama](https://ollama.com/download), [LM Studio](https://lmstudio.ai) or any server with an OpenAI-style API |
+| Other service | The API address and key of a service such as OpenRouter or OrcaRouter |
 
 If Wisp can't find Claude Code or Codex after you install it, press **Check again**, or
 **Find it…** to point to the file yourself.

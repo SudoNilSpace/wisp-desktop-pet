@@ -24,7 +24,8 @@ from .providers import PROVIDERS
 CHAT_W, CHAT_H = 360, 440  # the same as on Linux
 ASSETS = Path(__file__).resolve().parent / "assets"
 RESTING = STATE_DIR / "resting"
-LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama"}
+LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama", "service": ""}
+ADDRESS_HINTS = {"local": "Address (blank to search)", "service": "api.example.com/v1"}
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 STYLE = """
@@ -214,9 +215,9 @@ class Settings(QWidget):
         self.save = button("Save", "Check and save this key", self.save_key)
         layout.addLayout(row(self.key, self.save))
         self.address = QLineEdit(placeholderText="Address (blank to search)")
-        self.address.returnPressed.connect(self.connect_local)
-        self.connect_button = button("Connect", "Works with Ollama, LM Studio and similar",
-                                     self.connect_local)
+        self.address.returnPressed.connect(self.connect_server)
+        self.connect_button = button("Connect", "Connect to this address",
+                                     self.connect_server)
         layout.addLayout(row(self.address, self.connect_button))
         self.account = text()
         self.sign_in = button("Sign in", "Opens your browser", self.on_sign_in)
@@ -289,11 +290,14 @@ class Settings(QWidget):
         self.key.clear()
         self.note.clear()
         self.show_pet()
-        self.address.setText(self.control.config["local_address"])
+        server = provider.kind in ("local", "service")
+        if server:
+            self.address.setText(self.control.config[provider.setting])
+            self.address.setPlaceholderText(ADDRESS_HINTS[provider.kind])
         for widget in (self.key, self.save):
-            widget.setVisible(provider.kind == "key")
+            widget.setVisible(provider.kind in ("key", "service"))
         for widget in (self.address, self.connect_button):
-            widget.setVisible(provider.kind == "local")
+            widget.setVisible(server)
         self.sign_in.hide()
         self.link.setText(LINKS[provider.kind])
         self.link.setVisible(provider.kind == "key")
@@ -308,9 +312,10 @@ class Settings(QWidget):
                 return  # another AI was picked meanwhile
             ready, message, models = result or (False, error, [])
             self.account.setText(message)
-            if provider.kind == "local":
-                self.link.setVisible(not ready)
+            if provider.kind in ("local", "service"):
+                self.link.setVisible(provider.kind == "local" and not ready)
                 if ready:
+                    self.key.clear()
                     self.address.setText(provider.address)
             elif provider.kind == "command":
                 installed = provider.find() is not None
@@ -382,13 +387,16 @@ class Settings(QWidget):
 
     def save_key(self):
         key = self.key.text().strip()
-        if key:
+        if self.control.provider.kind == "service":
+            self.connect_server()
+        elif key:
             self.account.setText("Checking the key…")
             self.control.save_key(key, self.on_account(self.control.provider))
 
-    def connect_local(self):
-        self.account.setText("Looking…")
-        self.control.connect_local(self.address.text(), self.on_account(self.control.provider))
+    def connect_server(self):
+        self.account.setText("Connecting…")
+        self.control.connect_server(self.address.text(), self.key.text().strip(),
+                                    self.on_account(self.control.provider))
 
     def show_update(self):
         control = self.control

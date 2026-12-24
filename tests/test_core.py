@@ -60,6 +60,9 @@ class FakeApi(BaseHTTPRequestHandler):
 class Keys(dict):
     set = dict.__setitem__
 
+    def clear(self, provider):
+        self.pop(provider, None)
+
 
 class View:
     """Runs posted work on the test's thread and records bubbles."""
@@ -170,7 +173,7 @@ class ApiTest(Base):
         results = []
         for address in (f"localhost:{port}/", ""):  # typed, then found by itself
             with mock.patch.object(providers.Local, "known", (("Nothing", 9), ("Ollama", port))):
-                control.connect_local(address, lambda *r: results.append(r))
+                control.connect_server(address, "", lambda *r: results.append(r))
                 view.wait(lambda: results)
             (ready, _, models), error = results.pop()
             self.assertEqual((ready, models, error), (True, ["thinker"], None))
@@ -180,9 +183,36 @@ class ApiTest(Base):
         view.wait(lambda: not control.busy)
         self.assertEqual(view.bubbles[-1], ["Hello", "pet"])
         self.assertEqual(control.provider.history[-1]["content"], "Hello")
-        control.connect_local("localhost:9", lambda *r: results.append(r))
+        control.connect_server("localhost:9", "", lambda *r: results.append(r))
         view.wait(lambda: results)
         self.assertIn("Is it running?", results[0][1])
+
+
+    def test_other_service(self):
+        self.config["provider"] = "service"
+        view, keys, results = View(), Keys(), []
+        control = Controller(view, self.config, keys, mock.Mock(recording=False))
+
+        def connect(address, key):
+            results.clear()
+            control.connect_server(address, key, lambda *r: results.append(r))
+            view.wait(lambda: results)
+            return results[0]
+        address = providers.DeepSeek.base + "/v1"
+        (ready, message, models), _ = connect(address, "secret")
+        self.assertEqual((ready, models, keys), (True, ["thinker"], {"service": "secret"}))
+        control.send("hi")
+        view.wait(lambda: not control.busy)
+        self.assertIn("pick a model", view.bubbles[-1][0])  # never guess: it may cost money
+        control.choose_model("thinker")
+        control.send("hi")
+        view.wait(lambda: not control.busy)
+        self.assertEqual(view.bubbles[-1], ["Hello", "pet"])
+        connect(address, "")
+        self.assertEqual(keys, {"service": "secret"})
+        connect(address.replace("127.0.0.1", "localhost"), "")
+        self.assertEqual(keys, {})  # a new address doesn't get the old key
+        self.assertEqual(providers.Service.full_address("api.x.ai/v1/"), "https://api.x.ai/v1")
 
 
 class UpdateTest(Base):

@@ -21,7 +21,8 @@ from .creature import PET_H, PET_W, Creature  # noqa: E402
 from .imaging import MAX_SIZE  # noqa: E402
 from .providers import PROVIDERS  # noqa: E402
 
-LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama"}
+ADDRESS_HINTS = {"local": "Address (blank to search)", "service": "api.example.com/v1"}
+LINKS = {"key": "Get a key", "command": "How to install", "local": "Get Ollama", "service": ""}
 
 CHAT_W, CHAT_H = 360, 440
 ACTIONS = ("--toggle", "--talk", "--ask", "--summon", "--quit")
@@ -191,10 +192,10 @@ class Settings(Gtk.Box):
 
         self.address_row = Gtk.Box(spacing=6)
         self.address = Gtk.Entry(hexpand=True, placeholder_text="Address (blank to search)")
-        self.address.connect("activate", lambda *_: self.connect_local())
+        self.address.connect("activate", lambda *_: self.connect_server())
         self.address_row.append(self.address)
-        self.address_row.append(button("Connect", "Works with Ollama, LM Studio and similar",
-                                       self.connect_local))
+        self.address_row.append(button("Connect", "Connect to this address",
+                                       self.connect_server))
         self.append(self.address_row)
 
         account = Gtk.Box(spacing=6)
@@ -279,9 +280,12 @@ class Settings(Gtk.Box):
         self.key.set_text("")
         self.note.set_label("")
         self.show_pet()
-        self.address.set_text(control.config["local_address"])
-        self.key_row.set_visible(provider.kind == "key")
-        self.address_row.set_visible(provider.kind == "local")
+        server = provider.kind in ("local", "service")
+        if server:
+            self.address.set_text(control.config[provider.setting])
+            self.address.set_placeholder_text(ADDRESS_HINTS[provider.kind])
+        self.key_row.set_visible(provider.kind in ("key", "service"))
+        self.address_row.set_visible(server)
         self.sign_in.set_visible(False)
         self.link.set_label(LINKS[provider.kind])
         self.finding.set_visible(provider.kind == "key")
@@ -298,9 +302,10 @@ class Settings(Gtk.Box):
                 return  # another AI was picked meanwhile
             ready, message, models = result or (False, error, [])
             self.account.set_label(message)
-            if provider.kind == "local":
-                self.finding.set_visible(not ready)
+            if provider.kind in ("local", "service"):
+                self.finding.set_visible(provider.kind == "local" and not ready)
                 if ready:
+                    self.key.set_text("")
                     self.address.set_text(provider.address)
             elif provider.kind == "command":
                 installed = provider.find() is not None
@@ -378,14 +383,16 @@ class Settings(Gtk.Box):
 
     def save_key(self):
         key = self.key.get_text().strip()
-        if key:
+        if self.control.provider.kind == "service":
+            self.connect_server()
+        elif key:
             self.account.set_label("Checking the key…")
             self.control.save_key(key, self.on_account(self.control.provider))
 
-    def connect_local(self):
-        self.account.set_label("Looking…")
-        self.control.connect_local(self.address.get_text(),
-                                   self.on_account(self.control.provider))
+    def connect_server(self):
+        self.account.set_label("Connecting…")
+        self.control.connect_server(self.address.get_text(), self.key.get_text().strip(),
+                                    self.on_account(self.control.provider))
 
     def show_update(self):
         control = self.control

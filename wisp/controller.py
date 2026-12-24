@@ -182,7 +182,7 @@ class Controller:
             return ("talking", "Talking…") if talking else ("thinking", "Thinking…")
         if not self.view.chat_visible() and time.monotonic() - self.last_active > SLEEP_AFTER:
             return "sleeping", ""
-        return "idle", f"{self.provider.short} · {self.provider.model or 'default'}"
+        return "idle", f"{self.provider.short} · {self.provider.model.split('/')[-1] or 'default'}"
 
     def close(self):
         self.provider.cancel()
@@ -198,7 +198,8 @@ class Controller:
     def model_choices(self, models):
         """(model, label) for the picker. None means typing in another name."""
         current = self.provider.model
-        choices = [] if self.provider.kind == "key" else [("", "Default")]
+        choices = {"key": [], "service": [("", "Pick a model…")]}.get(
+            self.provider.kind, [("", "Default")])[:]
         if current and current not in models:
             choices.append((current, current))
         choices += [(model, model) for model in models]
@@ -239,8 +240,8 @@ class Controller:
     def check_account(self, on_done):
         """on_done((ready, message, models), error)"""
         provider = self.provider
-        if provider.kind == "local":
-            self.connect_local(self.config["local_address"], on_done)
+        if provider.kind in ("local", "service"):
+            self.connect_server(self.config[provider.setting], "", on_done)
             return
 
         def work():
@@ -251,22 +252,23 @@ class Controller:
             return True, "Key saved.", provider.list_models()
         self.background(work, on_done)
 
-    def connect_local(self, address, on_done):
-        """Use a local server, or look for one if the address is blank."""
+    def connect_server(self, address, key, on_done):
+        """Use a server. For local ones, a blank address means looking for one."""
         provider = self.provider
+        setting = provider.setting
 
         def done(result, error):
             if error:
                 on_done(None, error)
                 return
-            if provider.address != self.config["local_address"]:
-                if self.config["local_address"]:
-                    self.config["models"]["local"] = ""  # the new server has its own
-                self.config["local_address"] = provider.address
+            if provider.address != self.config[setting]:
+                if self.config[setting]:
+                    self.config["models"][provider.id] = ""  # the new server has its own
+                self.config[setting] = provider.address
                 self.config.save()
             message, models = result
             on_done((bool(models), message, models), None)
-        self.background(lambda: provider.connect(address), done)
+        self.background(lambda: provider.connect(address, key), done)
 
     def save_key(self, key, on_done):
         """Check the key with the AI before keeping it."""
