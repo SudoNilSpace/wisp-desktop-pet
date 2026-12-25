@@ -12,8 +12,9 @@ ln -sfn "$here/pet.py" ~/.local/bin/claude-pet
 cat > ~/.local/share/applications/claude-pet.desktop <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Claude Pet
-Comment=A desktop creature that talks to Claude
+Name=Wisp
+Comment=A desktop pet you can talk to
+Keywords=claude;pet;chat;ai;
 Exec="$here/pet.py"
 Icon=face-smile
 Categories=Utility;
