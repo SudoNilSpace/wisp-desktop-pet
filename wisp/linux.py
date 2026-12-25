@@ -804,20 +804,29 @@ class Pet(Gtk.Application):
 
     def on_drag_begin(self, *_):
         cursor = cursor_position()
+        # Sway has no way to ask for the cursor, but while a button is held it
+        # reports the distance from the click, even as the window moves.
+        self.dragged = (0, 0) if not cursor and os.environ.get("SWAYSOCK") else None
+        cursor = cursor or self.dragged
         self.follower.begin(cursor, (self.x, self.y))
         if cursor and not self.following:
             self.following = True
             self.pet.add_tick_callback(self.follow)
 
     def follow(self, *_):
-        cursor = cursor_position() if self.follower.dragging else None
+        cursor = None
+        if self.follower.dragging:
+            cursor = self.dragged or cursor_position()
         spot, self.following = self.follower.step(cursor, self.clamp)
         if spot != (self.x, self.y):
             self.move(*spot)
         return self.following
 
     def on_drag_update(self, _gesture, dx, dy):
-        # Without Hyprland there is no global cursor, so use window offsets.
+        if self.dragged:
+            self.dragged = dx, dy
+            return
+        # Elsewhere the distance is from the window, which moves along.
         follower = self.follower
         if not follower.cursor and (follower.moved or max(abs(dx), abs(dy)) > 6):
             follower.moved = True
