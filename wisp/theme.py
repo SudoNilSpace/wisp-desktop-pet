@@ -1,4 +1,5 @@
 """Colors for the chat: ready-made palettes, and the user's own."""
+import colorsys
 from string import Template
 
 PARTS = {"background": "Background", "surface": "Bubbles and buttons",
@@ -56,6 +57,36 @@ def readable(color, *behind, least):
         if worst(candidate) >= least:
             return candidate
     return end
+
+
+def from_picture(pixels):
+    """A palette from a picture's RGBA bytes: its main color, on a dark tint of it."""
+    step = max(1, len(pixels) // 4 // 20000) * 4
+    solid = [pixels[i:i + 3] for i in range(0, len(pixels) - 3, step) if pixels[i + 3] > 127]
+    if not solid:
+        return dict(PALETTES["ember"][1])
+    hues = {}
+    for color in solid:
+        strength = max(color) - min(color)
+        if strength > 40:  # leave out greys, outlines and shadows
+            hue = colorsys.rgb_to_hsv(*(c / 255 for c in color))[0]
+            hues.setdefault(round(hue * 12) % 12, []).append((strength, color))
+    colorful = sum(map(len, hues.values())) >= len(solid) * 0.05
+    if colorful:
+        main = max(hues.values(), key=lambda group: sum(strength for strength, _ in group))
+    else:
+        main = [(1 + sum(color), color) for color in solid]  # a grey pet: favor its light parts
+    total = sum(weight for weight, _ in main)
+    average = [sum(weight * color[i] for weight, color in main) / total for i in range(3)]
+    hue = colorsys.rgb_to_hls(*(c / 255 for c in average))[0]
+
+    def tint(lightness, saturation):
+        color = colorsys.hls_to_rgb(hue, lightness, saturation if colorful else 0)
+        return "#" + "".join(f"{round(c * 255):02x}" for c in color)
+    background = tint(0.09, 0.3)
+    accent = "#" + "".join(f"{round(c):02x}" for c in average)
+    return {"background": background, "surface": tint(0.17, 0.28),
+            "accent": readable(accent, background, least=4.5), "text": tint(0.94, 0.4)}
 
 
 def shades(palette):

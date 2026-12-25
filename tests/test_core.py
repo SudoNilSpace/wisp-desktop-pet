@@ -257,6 +257,35 @@ class ThemeTest(Base):
                 self.assertGreaterEqual(
                     theme.contrast(shades[text], shades[behind]), least, (palette, text))
 
+    def test_from_picture(self):
+        def main(*pixels):
+            palette = theme.from_picture(b"".join(bytes(p) for p in pixels))
+            shades = theme.shades(palette)
+            self.assertGreaterEqual(theme.contrast(shades["text"], shades["surface"]), 7)
+            self.assertGreaterEqual(theme.contrast(palette["accent"], palette["background"]), 4.4)
+            return theme.rgb(palette["accent"])
+        clear, outline = (0, 255, 0, 0), (10, 10, 10, 255)
+        red, green, blue = main(*[clear] * 50, *[outline] * 30, *[(60, 90, 230, 255)] * 20)
+        self.assertGreater(blue, max(red, green) + 40)
+        red, green, blue = main(*[(230, 60, 60, 255)] * 20, *[(60, 90, 230, 255)] * 5)
+        self.assertGreater(red, max(green, blue) + 40)
+        self.assertEqual(len(set(main(*[(90, 90, 90, 255)] * 9))), 1)  # grey stays grey
+        self.assertEqual(theme.from_picture(bytes(clear)), theme.PALETTES["ember"][1])
+
+    def test_matching_a_picture(self):
+        view = View()
+        view.load_pixels = lambda path: (2, 1, bytes((60, 90, 230, 255)) * 2)
+        control = Controller(view, Config(), Keys(), mock.Mock(recording=False))
+        control.choose_theme("pet")
+        control.add_picture("blue pet.png", False)
+        blue = control.palette()
+        self.assertNotEqual(blue, theme.PALETTES["ember"][1])
+        control.choose_pet("moss")
+        self.assertEqual(control.palette(), theme.PALETTES["moss"][1])
+        control.config["pets"]["gone"] = {"name": "Gone", "image": "/nowhere.png"}
+        control.choose_pet("gone")
+        self.assertEqual(control.palette(), theme.PALETTES["ember"][1])
+
     def test_choosing(self):
         control = Controller(View(), Config(), Keys(), mock.Mock(recording=False))
         control.choose_theme("pet")

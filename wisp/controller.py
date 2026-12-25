@@ -23,6 +23,7 @@ CHECK_EVERY = 6 * 60 * 60
 class Controller:
     def __init__(self, view, config=None, keys=None, voice=None):
         self.view = view
+        self.picture_colors = None, None  # which picture, and its palette
         self.config = Config() if config is None else config
         self.keys = Keys() if keys is None else keys
         self.voice = make_voice(self.config) if voice is None else voice
@@ -304,12 +305,25 @@ class Controller:
     def palette(self):
         chosen = self.config["theme"]
         if chosen == "pet":
+            image = self.config.pet()["image"]
+            if image:
+                return self.picture_palette(image)
             chosen = self.config["pet"]
         colors = dict(theme.PALETTES.get(chosen, theme.PALETTES["ember"])[1])
         if chosen == "custom":
             colors.update((part, color) for part, color in self.config["colors"].items()
                           if part in colors and theme.valid(color))
         return colors
+
+    def picture_palette(self, image):
+        path = Path(image).expanduser()
+        try:
+            key = (path, path.stat().st_mtime_ns)
+            if self.picture_colors[0] != key:
+                self.picture_colors = key, theme.from_picture(self.view.load_pixels(str(path))[2])
+            return dict(self.picture_colors[1])
+        except (OSError, ValueError):  # the picture is missing or broken
+            return dict(theme.PALETTES["ember"][1])
 
     @staticmethod
     def theme_choices():

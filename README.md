@@ -49,7 +49,7 @@ personality, and switching starts a new conversation.
 ## Colors
 
 Under **Colors** in Settings, pick a palette based on one of the built-in pets, have it
-follow whichever pet you're using, or change each color yourself. Text is adjusted if your
+follow whichever pet you're using (including one made from your own picture), or change each color yourself. Text is adjusted if your
 colors would make it hard to read.
 
 ## Choose an AI
